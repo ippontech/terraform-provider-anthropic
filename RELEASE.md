@@ -10,7 +10,7 @@ A second scheduled run, at 12:23 UTC, is a retry: it cuts a version only if the 
 
 A red acceptance run publishes nothing: fix the cause, or, if the API itself was failing, re-run the failed jobs of that run, or start a manual run. `Actions > Acceptance Tests > Run workflow` still runs the tests alone, without releasing.
 
-The push and manual runs of `testacc.yml` and the `acceptance-tests` job of `semantic-release.yml` share one `concurrency` group (`acceptance-tests-main`, no cancellation), so a single live test run exists at a time: a daily release that finds a push run testing waits for it, and when several commits land while a run is testing, only the newest waiting run starts. The group is on that job alone, so a release run that tests nothing (nothing to release, or the retry after a morning release) cancels no waiting push run. An intermediate commit then gets no acceptance run of its own; its changes are tested as part of the newer commit. The same rule drops a daily release run still waiting behind a push run when another push arrives; the retry run or a manual run cuts the release then. A running test is never cancelled to make room: the objects it had created would stay in the test workspace, since nothing deletes them afterwards.
+The push and manual runs of `testacc.yml` and the `acceptance-tests` job of `semantic-release.yml` share one `concurrency` group (`acceptance-tests-main`, no cancellation), so a single live test run exists at a time: a daily release that finds a push run testing waits for it, and when several commits land while a run is testing, only the newest waiting run starts. The group is on that job alone, so a release run that tests nothing (nothing to release, or the retry after a morning release) cancels no waiting push run. An intermediate commit then gets no acceptance run of its own; its changes are tested as part of the newer commit. The same rule drops a daily release run still waiting behind a push run when another push arrives; the retry run or a manual run cuts the release then. A running test is never cancelled to make room: the objects it had created would stay in the test workspace, since nothing deletes them afterwards, and no run of these two workflows asks for a cancellation. That only covers the project's own runs: a group name is shared by the whole repository, so the queue holds as long as no other run joins it ([Fork pull requests](#fork-pull-requests)).
 
 GitHub disables a scheduled workflow after 60 days without activity on the repository; Renovate's weekly pull requests keep it alive, and the Actions UI says so if it ever happens.
 
@@ -201,7 +201,7 @@ This allows the App to push directly to `main` without going through the PR/merg
 
 # Protect the release credentials
 
-The GPG key signs what every user installs, and the App bypasses the `main` ruleset. Write access to the repository must not be enough to use either: a collaborator, or a stolen collaborator token, can push a workflow file on a new branch, and that workflow receives every repository secret; and any write collaborator can push a `v*` tag on an arbitrary commit, which starts the release job. Three settings close this. The workflows already declare the environments, so they keep working at every step of the setup below (a job falls back to the repository secret while its environment has none).
+The GPG key signs what every user installs, and the App bypasses the `main` ruleset. Write access to the repository must not be enough to use either: a collaborator, or a stolen collaborator token, can push a workflow file on a new branch, and that workflow receives every repository secret; and any write collaborator can push a `v*` tag on an arbitrary commit, which starts the release job. Three settings close this; a fourth keeps a fork pull request from cancelling or delaying a release ([Fork pull requests](#fork-pull-requests)). The workflows already declare the environments, so they keep working at every step of the setup below (a job falls back to the repository secret while its environment has none).
 
 ## Environments
 
@@ -221,6 +221,19 @@ Then **delete the four secrets at repository level** (`Settings > Secrets and va
 
 A job that holds one of these secrets restores no Actions cache. A cache entry saved on `main` can be restored by every later run on `main` and on tags, whatever the workflow that saved it: a compromised action in any job on `main`, such as the automerged actions of the weekly `govulncheck.yml` run, could save module sources that a job holding the keys then compiles, and Go does not re-hash extracted module sources. `goreleaser-release.yml` and both jobs of `testacc.yml` therefore set `cache: false` on `actions/setup-go` and download the modules from `proxy.golang.org`, checked against `go.sum`. `semantic-release.yml` sets no cache and installs from the lockfile with `npm ci`, which checks every package against its integrity hash. A new job that holds a secret follows the same rule.
 
+## Fork pull requests
+
+The `concurrency` groups of the release (`semantic-release`, `acceptance-tests-main`) are names any workflow run of the repository can use, whatever its workflow, ref or event. `cancel-in-progress: false` binds only the run that declares it: a run that joins a group with `cancel-in-progress: true` cancels the run in progress there, and any run that joins a group replaces the one waiting in it. A pull request run reads every workflow file from the pull request itself, so a pull request can make one of its runs join either group, and cancel, replace or delay the acceptance tests and the release, on every push to it: by adding a `concurrency` block to a workflow that runs on pull requests (`provider.yml`, `security.yml`, `terraform.yml`, `goreleaser-check.yml`, `govulncheck.yml`), or without touching any such block, by adding a `pull_request` trigger to `semantic-release.yml` or `testacc.yml`, whose own blocks then apply, or by calling `testacc.yml` from a workflow renamed `Acceptance Tests`. It reads no secret and changes nothing a release ships, but it can hold releases back, leave the objects of a cancelled test run in the test workspace, and stop a publication between the release commit, the tag and the draft release.
+
+No workflow file can prevent this, since the group names are readable and cancellations print them on the run page. The control is that no run from a fork starts before a maintainer has read its workflow files:
+
+1. `Settings > Actions > General > Approval for running fork pull request workflows from contributors`: select **Require approval for all external contributors**. The default, first-time contributors only, lets anyone with one merged pull request run a modified workflow unreviewed.
+2. Before clicking **Approve and run** on a fork pull request, open its **Files changed** tab and filter on `.github/`. Do not approve a run whose pull request lets one of its runs reach either group: a `concurrency` block added or changed (a literal name, or an expression that can evaluate to one), a trigger added to `semantic-release.yml` or `testacc.yml`, a workflow's `name` changed, or a `uses:` that calls `testacc.yml` or a reusable workflow of another repository. Ask for the change to be removed, or close the pull request. The approval covers one push: each later push waits again, and gets the same check.
+
+The setting exempts the repository's members and owners and every member of the `ippontech` organization, with or without write access here: their pull requests, from a fork included, run without approval. The control therefore covers people outside Ippon only.
+
+If a run was cancelled anyway: close the pull request, delete what the cancelled tests left in `terraform-tests`, and, when the `release` job itself was cancelled, compare the head of `main`, the newest `v*` tag and the draft releases before starting another release run, since semantic-release pushes the three one after the other.
+
 ## Tag ruleset
 
 Create a tag ruleset (`Settings > Rules > Rulesets > New ruleset > New tag ruleset`):
@@ -237,6 +250,7 @@ semantic-release keeps tagging releases; nobody else can create, move or delete 
 1. Push a branch with a workflow that prints `${{ secrets.GPG_PASSPHRASE != '' }}`: it must print `false`. Delete the branch.
 2. From a collaborator account, `git push origin <any-commit>:refs/tags/v9.9.9`: GitHub must refuse it.
 3. On the next release, the `goreleaser-release` run starts its signing job on its own, with the secrets of `release`.
+4. From an account without write access that already has a merged pull request, open a pull request from a fork: its workflow runs must wait for **Approve and run**.
 
 The release job also refuses a tagged commit that is not on `main` (`git merge-base --is-ancestor`). That check is defence in depth only: a tag-triggered run reads its workflow file from the tagged commit, so whoever can tag an arbitrary commit can remove the check too.
 
