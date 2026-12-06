@@ -97,14 +97,14 @@ func TestMultipartUpload_RejectsDirectoryAsFile(t *testing.T) {
 	}
 }
 
-// The bundle directory itself may be reached through a link (a symlinked
-// module directory, /tmp on macOS): only what lies below it is checked.
-func TestMultipartUpload_AcceptsBundleRootBehindALink(t *testing.T) {
+// Directories above the bundle may be links (a symlinked module directory,
+// /tmp on macOS): only the bundle directory and what lies below it are checked.
+func TestMultipartUpload_AcceptsBundleBelowALinkedAncestor(t *testing.T) {
 	outer := t.TempDir()
-	writeFile(t, outer, "real/SKILL.md", "content")
-	writeFile(t, outer, "real/sub/a.md", "a")
-	root := filepath.Join(outer, "linked")
-	symlink(t, filepath.Join(outer, "real"), root)
+	writeFile(t, outer, "real/bundle/SKILL.md", "content")
+	writeFile(t, outer, "real/bundle/sub/a.md", "a")
+	symlink(t, filepath.Join(outer, "real"), filepath.Join(outer, "linked"))
+	root := filepath.Join(outer, "linked", "bundle")
 
 	var got []string
 	_, err := MultipartUpload(context.Background(),
@@ -124,6 +124,36 @@ func TestMultipartUpload_AcceptsBundleRootBehindALink(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "content" || got[1] != "a" {
 		t.Errorf("contents = %q, want [content a]", got)
+	}
+}
+
+// A vendored skill whose own directory is a link would upload every file of
+// the directory it points at: the bundle directory itself is refused.
+func TestMultipartUpload_RejectsBundleRootThatIsALink(t *testing.T) {
+	outer := t.TempDir()
+	writeFile(t, outer, "elsewhere/SKILL.md", "s")
+	writeFile(t, outer, "elsewhere/credentials", "top secret")
+	root := filepath.Join(outer, "skill")
+	symlink(t, filepath.Join(outer, "elsewhere"), root)
+
+	err := uploadRefused(t, []string{filepath.Join(root, "SKILL.md"), filepath.Join(root, "credentials")}, root)
+	if !strings.Contains(err.Error(), "bundle directory") || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("error = %v, want a bundle directory symbolic link error", err)
+	}
+}
+
+func TestIsPlainFile(t *testing.T) {
+	for mode, want := range map[os.FileMode]bool{
+		0o644:                    true,
+		os.ModeSymlink | 0o777:   false,
+		os.ModeDir | 0o755:       false,
+		os.ModeNamedPipe | 0o600: false,
+		os.ModeDevice | 0o600:    false,
+		os.ModeSocket | 0o600:    false,
+	} {
+		if got := isPlainFile(mode); got != want {
+			t.Errorf("isPlainFile(%v) = %v, want %v", mode, got, want)
+		}
 	}
 }
 

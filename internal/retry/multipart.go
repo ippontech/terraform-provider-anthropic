@@ -60,9 +60,9 @@ var backoff = func(attempt int) time.Duration {
 // upload body and must match the `name` field of the bundle's SKILL.md
 // frontmatter.
 //
-// Only regular files inside bundleRoot are read: a symbolic link, a path
-// below a symlinked directory and a special file are errors, checked again
-// on every attempt (openFiles).
+// Only regular files of bundleRoot are read: a symbolic link (bundleRoot
+// itself included), a path below a symlinked directory and a special file
+// are errors, checked again on every attempt (openFiles).
 //
 // File-open errors and non-5xx API errors are returned immediately without
 // retrying.
@@ -101,12 +101,19 @@ func MultipartUpload[T any](ctx context.Context, filePaths []string, bundleRoot,
 //
 // The lexical check (each path lies below bundleRoot) only says where a path
 // claims to be. The files are therefore opened through an os.Root on
-// bundleRoot, and each one must be a regular file reached through plain
+// bundleRoot, and each one must be a plain file reached through plain
 // directories: a symbolic link, a path below a symlinked directory, and a
 // special file (FIFO, device, socket) fail the upload before any request is
 // sent, instead of sending the bytes of a file outside the bundle under an
-// in-bundle name. bundleRoot itself may be reached through a link (os.OpenRoot
-// resolves it once); nothing below it may be one.
+// in-bundle name. bundleRoot itself must be a plain directory too, since a
+// vendored skill whose own directory is a link would otherwise be followed;
+// only its ancestors may be links (a symlinked module directory, /tmp on
+// macOS).
+//
+// Limit: a hard link is a regular file like any other, so a bundle that holds
+// a hard link to a file outside it still uploads that file's bytes. Git does
+// not carry hard links, and refusing every file with several links would
+// refuse deduplicated checkouts.
 //
 // It runs on every attempt, so a file swapped between two attempts is checked
 // again.
@@ -125,9 +132,9 @@ func openFiles(filePaths []string, bundleRoot, dirName string) ([]io.Reader, []*
 		rels = append(rels, rel)
 	}
 
-	root, err := os.OpenRoot(bundleRoot)
+	root, err := openBundleRoot(bundleRoot)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+		return nil, nil, err
 	}
 	// Files opened through the root stay valid after it is closed.
 	defer func() { _ = root.Close() }()
@@ -149,18 +156,47 @@ func openFiles(filePaths []string, bundleRoot, dirName string) ([]io.Reader, []*
 	return files, opened, nil
 }
 
+// openBundleRoot opens bundleRoot as an os.Root when it is a plain directory.
+// A symbolic link (or a Windows junction) as the bundle directory itself is
+// refused: os.OpenRoot would follow it, and every file of the directory it
+// points at would then pass the checks made below the root. The directory
+// that is opened must be the one Lstat saw, so a swap in between is refused.
+func openBundleRoot(bundleRoot string) (*os.Root, error) {
+	listed, err := os.Lstat(bundleRoot)
+	if err != nil {
+		return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+	}
+	if !listed.IsDir() {
+		return nil, fmt.Errorf("bundle directory %q is a symbolic link or not a directory: %s; %s", bundleRoot, onlyPlainFiles, replaceLink)
+	}
+	root, err := os.OpenRoot(bundleRoot)
+	if err != nil {
+		return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+	}
+	opened, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+	}
+	if !os.SameFile(listed, opened) {
+		_ = root.Close()
+		return nil, fmt.Errorf("bundle directory %q changed while it was being opened: %s", bundleRoot, onlyPlainFiles)
+	}
+	return root, nil
+}
+
 // openBundleFile opens rel, a local path within root, when every directory on
-// the way is a plain directory and the file is a regular file. path is the
-// configured path, for the error messages.
+// the way is a plain directory and the file is a plain file (isPlainFile).
+// path is the configured path, for the error messages.
 //
 // Each component is checked with Lstat, which does not follow a link, then
-// the handle that is opened must be the regular file the last Lstat saw
+// the handle that is opened must be the file the last Lstat saw
 // (os.SameFile): a file swapped for a link or a special file between the
 // check and the open is refused. The open does not block (openFlags), so a
 // FIFO swapped in at that moment fails the type check instead of hanging the
 // apply. A directory swapped for a link in that same window can at most
-// redirect the open to another regular file of the bundle, since the root
-// refuses any path that resolves outside it.
+// redirect the open to another file of the bundle, since the root refuses
+// any path that resolves outside it.
 func openBundleFile(root *os.Root, rel, path string) (*os.File, error) {
 	var listed os.FileInfo
 	parts := strings.Split(rel, string(filepath.Separator))
@@ -174,11 +210,11 @@ func openBundleFile(root *os.Root, rel, path string) (*os.File, error) {
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
 			if last {
-				return nil, fmt.Errorf("file %q is a symbolic link: %s", path, onlyRegularFiles)
+				return nil, fmt.Errorf("file %q is a symbolic link: %s; %s", path, onlyPlainFiles, replaceLink)
 			}
-			return nil, fmt.Errorf("file %q lies below the symbolic link %q: %s", path, sub, onlyRegularFiles)
-		case last && !info.Mode().IsRegular():
-			return nil, fmt.Errorf("file %q is not a regular file: %s", path, onlyRegularFiles)
+			return nil, fmt.Errorf("file %q lies below the symbolic link %q: %s; %s", path, sub, onlyPlainFiles, replaceLink)
+		case last && !isPlainFile(info.Mode()):
+			return nil, fmt.Errorf("file %q is not a regular file: %s", path, onlyPlainFiles)
 		case !last && !info.IsDir():
 			return nil, fmt.Errorf("unable to open file %q: %q is not a directory", path, sub)
 		}
@@ -194,16 +230,18 @@ func openBundleFile(root *os.Root, rel, path string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("unable to open file %q: %w", path, err)
 	}
-	if !info.Mode().IsRegular() || !os.SameFile(info, listed) {
+	if !isPlainFile(info.Mode()) || !os.SameFile(info, listed) {
 		_ = f.Close()
-		return nil, fmt.Errorf("file %q is not a regular file, or changed while it was being opened: %s", path, onlyRegularFiles)
+		return nil, fmt.Errorf("file %q is not a regular file, or changed while it was being opened: %s", path, onlyPlainFiles)
 	}
 	return f, nil
 }
 
-// onlyRegularFiles ends the error of a file the upload refuses.
-const onlyRegularFiles = "a skill upload reads only regular files inside the bundle directory, " +
-	"never symbolic links or special files; replace the link with a copy of its target"
+// onlyPlainFiles and replaceLink end the error of a path the upload refuses.
+const (
+	onlyPlainFiles = "a skill upload reads only regular files of a bundle directory, never symbolic links or special files"
+	replaceLink    = "replace the link with a copy of its target"
+)
 
 func closeAll(files []*os.File) {
 	for _, f := range files {

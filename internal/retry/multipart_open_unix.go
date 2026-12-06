@@ -14,3 +14,9 @@ import (
 // type check would otherwise block the open forever, before the check on the
 // open handle that refuses it. O_NONBLOCK has no effect on a regular file.
 const openFlags = os.O_RDONLY | syscall.O_NONBLOCK
+
+// isPlainFile reports whether a file of that mode may be uploaded: a regular
+// file.
+func isPlainFile(mode os.FileMode) bool {
+	return mode.IsRegular()
+}
