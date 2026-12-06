@@ -11,3 +11,5 @@ Load-bearing details for `internal/services/skills/`: the `anthropic_skill` and 
 - `anthropic_skills` (`internal/services/skills/skills_data_source.go`) — lists all skills
 - `anthropic_skill_version` (`internal/services/skills/skill_version_data_source.go`) — fetches a single skill version
 - `anthropic_skill_versions` (`internal/services/skills/skill_versions_data_source.go`) — lists all skill versions
+
+**Bundle files:** both resources pass `files` to `provretry.DeriveBundleRoot` and `provretry.MultipartUpload`, which read only regular files inside the bundle directory (the longest parent the paths share). A listed path that is a symbolic link, lies below a symlinked directory of the bundle, or is a FIFO or another special file fails the apply before any request, on every retry attempt: a link planted in a vendored skill would otherwise upload a file from outside the bundle under an in-bundle name. The bundle directory itself may be reached through a link. The `files` descriptions say so; the tests are `internal/retry/multipart_links_test.go` and `multipart_fifo_test.go`.

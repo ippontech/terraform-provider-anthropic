@@ -180,7 +180,7 @@ r.client = pd.Client
 
 ### Multipart uploads
 
-Upload a bundle of files under a common directory name (skills) with `provretry.MultipartUpload(ctx, filePaths, bundleRoot, dirName, fn)`, taking `bundleRoot` and `dirName` from `provretry.DeriveBundleRoot(filePaths)`. Each part is named `dirName/<path relative to bundleRoot>`, so subdirectories survive. `anthropic_file` uploads a single file with its own helper (see `internal/services/files/CLAUDE.md`).
+Upload a bundle of files under a common directory name (skills) with `provretry.MultipartUpload(ctx, filePaths, bundleRoot, dirName, fn)`, taking `bundleRoot` and `dirName` from `provretry.DeriveBundleRoot(filePaths)`. Each part is named `dirName/<path relative to bundleRoot>`, so subdirectories survive. It reads only regular files inside `bundleRoot`: every attempt opens them through an `os.Root`, and a symbolic link, a path below a symlinked directory or a special file fails the upload before a request is sent (`openFiles`; the root itself may sit behind a link). `anthropic_file` uploads a single file with its own helper (see `internal/services/files/CLAUDE.md`).
 
 Known inaccuracy, kept until the retry fix lands: `provretry` rests on the premise that the SDK cannot retry a multipart body, which is wrong for the pinned SDK (v1.67.0 and v1.84.0 alike). The SDK buffers the body and replays it, so both layers retry (up to nine `POST /v1/skills` for a persistent 5xx). A separate change will rework the upload retry policy.
 
