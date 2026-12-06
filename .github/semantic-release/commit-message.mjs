@@ -41,9 +41,22 @@ const SKIP_DIRECTIVES = [
 const REVERT_TRAILER = /This reverts commit \w+/i;
 const REVERT_HEADER = /^(?:Revert|revert:)\s/i;
 
-// The title GitHub's Revert button gives a pull request, once squashed by the merge queue:
-// `Revert "<title of the reverted commit>" (#N)`.
-const SQUASHED_REVERT = /^Revert "(.+)"(?: \(#\d+\))?$/;
+// The title of a revert once squashed by the merge queue: `Revert "<title>" (#N)`, which GitHub's
+// Revert button writes from the pull request title (so without the ` (#M)` of the reverted commit;
+// `git revert` quotes the commit subject, with it), or the conventional `revert: <title> (#N)`.
+const SQUASHED_REVERTS = [/^Revert "(.+)"(?: \(#\d+\))?$/, /^revert: "?(.+?)"?(?: \(#\d+\))?$/];
+const PR_NUMBER = / \(#\d+\)$/;
+
+// The title a revert names, without a trailing pull request number; undefined for any other commit.
+function revertedTitle(header) {
+  for (const pattern of SQUASHED_REVERTS) {
+    const match = header.match(pattern);
+    if (match) {
+      return match[1].replace(PR_NUMBER, "");
+    }
+  }
+  return undefined;
+}
 
 function split(message) {
   const [header = "", ...rest] = message.trim().split(/\r?\n/);
@@ -70,8 +83,9 @@ export function reviewedMessage(message) {
   return message.slice(0, end) + message.slice(end).replace(BREAKING_KEYWORD, "$1_$2");
 }
 
-// The commits without the pairs a squashed revert cancels: a commit titled `Revert "<title>"` and
-// the nearest older commit whose title is exactly <title>, ` (#N)` suffix included. The parser's
+// The commits without the pairs a squashed revert cancels: a commit titled `Revert "<title>"` (or
+// `revert: <title>`) and the nearest older commit whose title is <title>, both compared without
+// their trailing ` (#N)`. The parser's
 // own revert handling needs the `This reverts commit <hash>.` trailer and a title without the
 // ` (#N)` the merge queue appends, so it never matches a revert merged here; without this, a `!`
 // title merged by mistake would call for a major for ever. A revert of a revert cancels the
@@ -83,11 +97,11 @@ export function withoutRevertedPairs(commits) {
     if (dropped.has(index)) {
       return;
     }
-    const match = split(commit.message).header.match(SQUASHED_REVERT);
-    if (!match) {
+    const title = revertedTitle(split(commit.message).header);
+    if (title === undefined) {
       return;
     }
-    const target = commits.findIndex((older, at) => at > index && !dropped.has(at) && split(older.message).header === match[1]);
+    const target = commits.findIndex((older, at) => at > index && !dropped.has(at) && split(older.message).header.replace(PR_NUMBER, "") === title);
     if (target !== -1) {
       dropped.add(index);
       dropped.add(target);
