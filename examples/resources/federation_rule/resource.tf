@@ -19,6 +19,13 @@ resource "anthropic_federation_rule" "gha_deploy" {
 
   match = {
     subject_prefix = "repo:my-org/my-repo:ref:refs/heads/main"
+    # `sub` only holds names, which someone else can register again after a
+    # rename, a transfer or a deletion. GitHub's numeric IDs are never reused
+    # (placeholders: `gh api repos/my-org/my-repo --jq '.id, .owner.id'`).
+    claims = {
+      repository_id       = "123456789"
+      repository_owner_id = "12345678"
+    }
   }
 
   target = {
