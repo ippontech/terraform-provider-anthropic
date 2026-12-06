@@ -138,6 +138,10 @@ func reconcileMultiagentPins(recorded multiagentPins, api pinVersions) multiagen
 	return out
 }
 
+// readMultiagentPins reads the record. One that does not decode (written by
+// another provider version, or altered) counts as missing, with a warning: the
+// record backs the plan, the resource must stay readable without it, and the
+// next Read writes a fresh one from the versions the API holds.
 func readMultiagentPins(ctx context.Context, private privateStateReader) (multiagentPins, diag.Diagnostics) {
 	var pins multiagentPins
 	raw, diags := private.GetKey(ctx, multiagentPinsPrivateKey)
@@ -145,7 +149,10 @@ func readMultiagentPins(ctx context.Context, private privateStateReader) (multia
 		return pins, diags
 	}
 	if err := json.Unmarshal(raw, &pins); err != nil {
-		diags.AddError("Invalid Private State", fmt.Sprintf("Unable to read the multiagent reference versions recorded in private state: %s", err))
+		diags.AddWarning("Unreadable Multiagent Reference Versions", fmt.Sprintf(
+			"The multiagent reference versions recorded in private state cannot be read (%s). "+
+				"The record is ignored, and the next refresh replaces it with the versions the API holds.", err))
+		return multiagentPins{}, diags
 	}
 	return pins, diags
 }
@@ -161,13 +168,21 @@ func writeMultiagentPins(ctx context.Context, private privateStateWriter, pins m
 }
 
 // recordMultiagentPins records the versions a Create or Update response
-// carries: they are the ones this write pinned.
+// carries: they are the ones this write pinned. The reference to the agent's
+// own ID (a resolved `self`) is left for the next Read to adopt: a write
+// creates a new version of that very agent, so the version its response
+// resolves `self` to is not known to be the one later reads return, and a pin
+// that differed from them would plan an update on every run.
 func recordMultiagentPins[W privateStatePointer](ctx context.Context, private W, agent *anthropic.BetaManagedAgentsAgent) diag.Diagnostics {
 	var unset W
 	if private == unset {
 		return nil
 	}
-	return writeMultiagentPins(ctx, private, multiagentPins{Pinned: multiagentAPIVersions(agent.Multiagent)})
+	pinned := multiagentAPIVersions(agent.Multiagent)
+	for _, versions := range pinned {
+		delete(versions, agent.ID)
+	}
+	return writeMultiagentPins(ctx, private, multiagentPins{Pinned: pinned})
 }
 
 // refreshMultiagentPins is the Read side: it reconciles the record with what
@@ -185,21 +200,19 @@ func refreshMultiagentPins[W privateStatePointer](ctx context.Context, reader pr
 	return diags
 }
 
-// ModifyPlan plans every multiagent reference the last Read found at another
-// version than the one Terraform pinned (multiagentPins.Drifted) back to the
-// pinned version, when the configuration leaves `version` unset; a configured
-// version is already planned by Terraform. A `self` entry holds no version in
-// state, so its `version` is planned unknown instead, which forces the update
-// that sends `self` again. Either way the plan shows a change, a warning names
-// the references, and Update sends the pinned version rather than the one
-// found.
+// ModifyPlan holds every multiagent reference to its recorded pin
+// (planPinnedVersion says how, entry by entry). When it changes the plan, the
+// agent's own `version` and `updated_at` are planned unknown: the change may
+// be the plan's only one, in which case the framework left them at their state
+// values, which the update moves. A warning names the references found at
+// another version than the pinned one.
 func (r *AgentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
 	pins, diags := readMultiagentPins(ctx, req.Private)
 	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() || len(pins.Drifted) == 0 {
+	if resp.Diagnostics.HasError() || len(pins.Pinned) == 0 {
 		return
 	}
 
@@ -212,47 +225,100 @@ func (r *AgentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		return
 	}
 
-	var restored []string
+	var changes []pinPlanChange
 	for _, l := range multiagentReferenceLists(ctx, planned, config) {
-		for i, e := range l.planned {
-			if !l.config[i].Version.IsNull() {
-				continue
+		for i := range l.planned {
+			if c, ok := planPinnedVersion(l, i, ownerID.ValueString(), pins); ok {
+				changes = append(changes, c)
 			}
-			var id string
-			version := types.Int64Unknown()
-			switch e.Type.ValueString() {
-			case multiagentEntryAgent:
-				id = e.ID.ValueString()
-				version = types.Int64Value(pins.Pinned[l.name][id])
-			case multiagentEntrySelf:
-				id = ownerID.ValueString()
-			}
-			found, drifted := pins.Drifted[l.name][id]
-			if !drifted {
-				continue
-			}
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, l.path.AtListIndex(i).AtName("version"), version)...)
-			restored = append(restored, fmt.Sprintf("%s: %s %q is at version %d, Terraform pinned version %d",
-				l.path, e.Type.ValueString(), id, found, pins.Pinned[l.name][id]))
 		}
 	}
-	if len(restored) == 0 || resp.Diagnostics.HasError() {
+	if len(changes) == 0 {
 		return
 	}
 
-	// The restored versions may be the plan's only change, in which case the
-	// framework left the agent's own version and timestamp at their state
-	// values, which the update moves.
+	var moved []string
+	for _, c := range changes {
+		if c.set {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, c.path, c.version)...)
+		}
+		if c.moved != "" {
+			moved = append(moved, c.moved)
+		}
+	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("version"), types.Int64Unknown())...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("updated_at"), types.StringUnknown())...)
+	if len(moved) == 0 {
+		return
+	}
 
-	sort.Strings(restored)
+	sort.Strings(moved)
 	resp.Diagnostics.AddAttributeWarning(path.Root("multiagent"), "Multiagent reference version changed outside Terraform",
 		"The version of a referenced agent decides the tools, permission policies, MCP servers and system prompt the delegated agent runs with. "+
 			"These references no longer hold the version Terraform pinned, and their configuration leaves \"version\" unset:\n\n  - "+
-			strings.Join(restored, "\n  - ")+
+			strings.Join(moved, "\n  - ")+
 			"\n\nThe plan sets the pinned version again (a \"self\" entry is sent again for the API to resolve). "+
-			"To keep the version found instead, set \"version\" to it in the configuration.")
+			"To keep the version found instead, set \"version\" to it in the configuration: the apply then records it as the pin.")
+}
+
+// pinPlanChange is what ModifyPlan does for one reference entry.
+type pinPlanChange struct {
+	// path and version are the entry's `version` attribute and the value to
+	// plan for it, when set is true. Without set, the entry only needs the
+	// update that records its pin.
+	path    path.Path
+	version types.Int64
+	set     bool
+	// moved describes a reference found at another version than the pinned
+	// one, for the warning; empty otherwise.
+	moved string
+}
+
+// planPinnedVersion decides what the plan does for entry i of list l:
+//   - an `agent` entry whose `version` the configuration leaves unset plans
+//     its recorded pin, whether the last Read found the reference at another
+//     version (state holds that one) or the reference is new to state (planned
+//     unknown: removed outside Terraform and added back by this plan, it would
+//     otherwise be sent without a version and take the latest one);
+//   - an `agent` entry whose configured `version` is not the recorded pin
+//     needs an update for the pin to follow the configuration, even when
+//     state already holds that version (it was set outside Terraform and the
+//     configuration accepts it): without it, removing `version` later would
+//     plan the older pin back;
+//   - a `self` entry holds no version in state, so one the last Read found
+//     resolved to another version plans an unknown `version`, which forces the
+//     update that sends `self` again.
+func planPinnedVersion(l multiagentReferenceList, i int, ownerID string, pins multiagentPins) (pinPlanChange, bool) {
+	entry, configured := l.planned[i], l.config[i].Version
+	change := pinPlanChange{path: l.path.AtListIndex(i).AtName("version"), set: true}
+	if configured.IsUnknown() {
+		return change, false
+	}
+	switch entry.Type.ValueString() {
+	case multiagentEntryAgent:
+		id := entry.ID.ValueString()
+		pinned, recorded := pins.Pinned[l.name][id]
+		if !recorded {
+			return change, false
+		}
+		if !configured.IsNull() {
+			return pinPlanChange{}, configured.ValueInt64() != pinned
+		}
+		change.version = types.Int64Value(pinned)
+		if found, drifted := pins.Drifted[l.name][id]; drifted {
+			change.moved = fmt.Sprintf("%s: agent %q is at version %d, Terraform pinned version %d", l.path, id, found, pinned)
+		}
+		return change, !entry.Version.Equal(change.version)
+	case multiagentEntrySelf:
+		found, drifted := pins.Drifted[l.name][ownerID]
+		if !drifted || !configured.IsNull() {
+			return change, false
+		}
+		change.version = types.Int64Unknown()
+		change.moved = fmt.Sprintf("%s: self %q is at version %d, Terraform pinned version %d", l.path, ownerID, found, pins.Pinned[l.name][ownerID])
+		return change, true
+	}
+	return change, false
 }
 
 // multiagentReferenceList is one reference list of a planned multiagent

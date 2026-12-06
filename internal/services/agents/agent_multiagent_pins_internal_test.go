@@ -179,11 +179,22 @@ type pinShape struct {
 	model func(t *testing.T, b types.Int64) types.Object
 }
 
+// pinRefsJSON is the reference list the API returns: agent_b at version b
+// (left out when b is 0, a reference removed outside Terraform), then the
+// resolved self.
+func pinRefsJSON(b, self int64) string {
+	refs := fmt.Sprintf(`{"type":"agent","id":"agent_1","version":%d}]`, self)
+	if b == 0 {
+		return "[" + refs
+	}
+	return fmt.Sprintf(`[{"type":"agent","id":"agent_b","version":%d},`, b) + refs
+}
+
 var pinShapes = []pinShape{
 	{
 		name: "coordinator agents",
 		api: func(b, self int64) string {
-			return fmt.Sprintf(`{"type":"coordinator","agents":[{"type":"agent","id":"agent_b","version":%d},{"type":"agent","id":"agent_1","version":%d}]}`, b, self)
+			return fmt.Sprintf(`{"type":"coordinator","agents":%s}`, pinRefsJSON(b, self))
 		},
 		model: func(t *testing.T, b types.Int64) types.Object {
 			t.Helper()
@@ -197,8 +208,8 @@ var pinShapes = []pinShape{
 		api: func(b, self int64) string {
 			return fmt.Sprintf(`{"type":"multiagent_20261001","advisor":{"type":"disabled"},
 				"subagents":{"type":"enabled","inline_agents":{"type":"disabled"},
-					"predefined_agents":[{"type":"agent","id":"agent_b","version":%d},{"type":"agent","id":"agent_1","version":%d}]},
-				"workflows":{"type":"enabled","inline_agents":{"type":"enabled"},"predefined_agents":[]}}`, b, self)
+					"predefined_agents":%s},
+				"workflows":{"type":"enabled","inline_agents":{"type":"enabled"},"predefined_agents":[]}}`, pinRefsJSON(b, self))
 		},
 		model: func(t *testing.T, b types.Int64) types.Object {
 			t.Helper()
@@ -213,7 +224,7 @@ var pinShapes = []pinShape{
 			return fmt.Sprintf(`{"type":"multiagent_20261001","advisor":{"type":"disabled"},
 				"subagents":{"type":"enabled","inline_agents":{"type":"enabled"},"predefined_agents":[]},
 				"workflows":{"type":"enabled","inline_agents":{"type":"disabled"},
-					"predefined_agents":[{"type":"agent","id":"agent_b","version":%d},{"type":"agent","id":"agent_1","version":%d}]}}`, b, self)
+					"predefined_agents":%s}}`, pinRefsJSON(b, self))
 		},
 		model: func(t *testing.T, b types.Int64) types.Object {
 			t.Helper()
@@ -405,39 +416,125 @@ func TestAgentResource_resendsRepinnedSelf(t *testing.T) {
 }
 
 // A configuration that sets `version` to the one found outside Terraform
-// accepts it: no change, no warning, although the record still holds the
-// earlier pin. An update for another reason then sends the configured version
-// and records it.
-func TestAgentResource_configuredVersionOutranksThePin(t *testing.T) {
+// accepts it: no warning, and one update whose only purpose is to record that
+// version as the pin. Removing `version` afterwards keeps it, where the
+// earlier pin would otherwise be planned back.
+func TestAgentResource_configuredVersionMovesThePin(t *testing.T) {
 	t.Parallel()
 	shape := pinShapes[0]
-	api := &pinAgent{shape: shape, version: 1, b: 3, self: 1}
+	api := &pinAgent{shape: shape, version: 2, b: 3, self: 2}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	p := newAgentProtocol(t, &AgentResource{client: oauthtest.NewSDKClient(t, srv)})
 
-	state, private := p.readPrivate(p.value(pinModel(t, shape, types.Int64Value(3), 1)), nil)
-	api.repin(7, 1)
+	state, private := p.readPrivate(p.value(pinModel(t, shape, types.Int64Value(3), 2)), nil)
+	api.repin(7, 2)
 	state, private = p.readPrivate(state, private)
 
-	config := p.value(pinModel(t, shape, types.Int64Value(7), 0))
-	if planned, _, warnings := p.planPrivate(state, config, state, private); !planned.Equal(state) || len(warnings) != 0 {
-		t.Fatalf("plan: changes = %t, warnings = %v, want none", !planned.Equal(state), warnings)
+	accepting := p.value(pinModel(t, shape, types.Int64Value(7), 0))
+	planned, plannedPrivate, warnings := p.planPrivate(state, accepting, state, private)
+	if planned.Equal(state) || len(warnings) != 0 {
+		t.Fatalf("plan: changes = %t, warnings = %v, want an update and no warning", !planned.Equal(state), warnings)
 	}
-
-	renamed := pinModel(t, shape, types.Int64Value(7), 0)
-	renamed.Name = types.StringValue("renamed")
-	proposed := p.model(state)
-	proposed.Name = renamed.Name
-	planned, plannedPrivate, warnings := p.planPrivate(state, p.value(renamed), p.value(proposed), private)
-	if len(warnings) != 0 {
-		t.Errorf("warnings = %q, want none", warnings)
-	}
-	_, private = p.applyPrivate(state, p.value(renamed), planned, plannedPrivate)
+	state, private = p.applyPrivate(state, accepting, planned, plannedPrivate)
 	if len(api.updates) != 1 || !strings.Contains(api.updates[0], `{"id":"agent_b","type":"agent","version":7}`) {
 		t.Fatalf("updates = %q, want agent_b at the configured version 7", api.updates)
 	}
 	if pins := recordedPins(t, private); pins.Pinned["agents"]["agent_b"] != 7 || len(pins.Drifted) != 0 {
 		t.Errorf("pins after the apply = %+v, want agent_b pinned at 7 and no drift", pins)
+	}
+
+	state, private = p.readPrivate(state, private)
+	if planned, _, warnings := p.planPrivate(state, accepting, state, private); !planned.Equal(state) || len(warnings) != 0 {
+		t.Errorf("plan after the apply: changes = %t, warnings = %v, want none", !planned.Equal(state), warnings)
+	}
+	unset := p.value(pinModel(t, shape, int64Null, 0))
+	if planned, _, warnings := p.planPrivate(state, unset, state, private); !planned.Equal(state) || len(warnings) != 0 {
+		t.Errorf("plan once version is removed: changes = %t, warnings = %v, want none (agent_b stays at 7)", !planned.Equal(state), warnings)
+	}
+}
+
+// A reference removed outside Terraform keeps its pin: the plan that adds it
+// back sends the pinned version, where an entry sent without a version would
+// take the latest one.
+func TestAgentResource_readdsRemovedReferenceAtItsPin(t *testing.T) {
+	t.Parallel()
+	for _, shape := range pinShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			api := &pinAgent{shape: shape, version: 2, b: 3, self: 2}
+			srv := httptest.NewServer(api)
+			t.Cleanup(srv.Close)
+			p := newAgentProtocol(t, &AgentResource{client: oauthtest.NewSDKClient(t, srv)})
+			config := p.value(pinModel(t, shape, int64Null, 0))
+
+			state, private := p.readPrivate(p.value(pinModel(t, shape, types.Int64Value(3), 2)), nil)
+			api.repin(0, 2)
+			state, private = p.readPrivate(state, private)
+
+			// Terraform proposes the configured list, agent_b's version null.
+			proposed := p.model(state)
+			proposed.Multiagent = shape.model(t, int64Null)
+			planned, plannedPrivate, _ := p.planPrivate(state, config, p.value(proposed), private)
+			if gotB, _ := pinVersionsIn(t, shape, p.model(planned).Multiagent); gotB != types.Int64Value(3) {
+				t.Fatalf("planned agent_b version = %s, want the pinned 3", gotB)
+			}
+			p.applyPrivate(state, config, planned, plannedPrivate)
+			if len(api.updates) != 1 || !strings.Contains(api.updates[0], `{"id":"agent_b","type":"agent","version":3}`) {
+				t.Fatalf("updates = %q, want agent_b sent at the pinned version 3", api.updates)
+			}
+		})
+	}
+}
+
+// A write does not pin the reference to the agent's own ID: the next Read
+// adopts the version reads return for it.
+func TestRecordMultiagentPins_leavesTheOwnReferenceToRead(t *testing.T) {
+	t.Parallel()
+	shape := pinShapes[0]
+	api := &pinAgent{shape: shape, version: 2, b: 3, self: 2}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	p := newAgentProtocol(t, &AgentResource{client: oauthtest.NewSDKClient(t, srv)})
+
+	state, private := p.readPrivate(p.value(pinModel(t, shape, types.Int64Value(3), 2)), nil)
+	renamed := pinModel(t, shape, int64Null, 0)
+	renamed.Name = types.StringValue("renamed")
+	proposed := p.model(state)
+	proposed.Name = renamed.Name
+	planned, plannedPrivate, _ := p.planPrivate(state, p.value(renamed), p.value(proposed), private)
+	state, private = p.applyPrivate(state, p.value(renamed), planned, plannedPrivate)
+	if pins := recordedPins(t, private); !reflect.DeepEqual(pins.Pinned, pinVersions{"agents": {"agent_b": 3}}) {
+		t.Errorf("pins after the update = %+v, want agent_b alone", pins.Pinned)
+	}
+	_, private = p.readPrivate(state, private)
+	if pins := recordedPins(t, private); !reflect.DeepEqual(pins.Pinned, pinVersions{"agents": {"agent_b": 3, "agent_1": 3}}) {
+		t.Errorf("pins after the refresh = %+v, want the own reference adopted at version 3", pins.Pinned)
+	}
+}
+
+// A record that does not decode is ignored with a warning, never an error:
+// the refresh replaces it and the plan goes through.
+func TestAgentResource_unreadablePinsAreReplaced(t *testing.T) {
+	t.Parallel()
+	shape := pinShapes[0]
+	api := &pinAgent{shape: shape, version: 2, b: 3, self: 2}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	p := newAgentProtocol(t, &AgentResource{client: oauthtest.NewSDKClient(t, srv)})
+	config := p.value(pinModel(t, shape, int64Null, 0))
+	state := p.value(pinModel(t, shape, types.Int64Value(3), 2))
+
+	broken, err := json.Marshal(map[string][]byte{multiagentPinsPrivateKey: []byte(`{"pinned":["not","a","map"]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, _, warnings := p.planPrivate(state, config, state, broken)
+	if !planned.Equal(state) || len(warnings) != 1 || !strings.Contains(warnings[0], "Unreadable Multiagent Reference Versions") {
+		t.Errorf("plan: changes = %t, warnings = %q, want no change and the unreadable-record warning", !planned.Equal(state), warnings)
+	}
+	_, private := p.readPrivate(state, broken)
+	if pins := recordedPins(t, private); !reflect.DeepEqual(pins.Pinned, pinVersions{"agents": {"agent_b": 3, "agent_1": 2}}) {
+		t.Errorf("pins after the refresh = %+v, want the versions the API holds", pins.Pinned)
 	}
 }
