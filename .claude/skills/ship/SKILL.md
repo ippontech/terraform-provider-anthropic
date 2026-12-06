@@ -72,11 +72,14 @@ Push the branch:
 git push -u origin <branch-name>
 ```
 
+Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql`: Claude Code cloud sessions refuse GitHub GraphQL (403), which those commands use. `{owner}` and `{repo}` are placeholders `gh api` fills in from the current repository's remote.
+
 Then check whether an open PR already exists for this branch:
 
 ```bash
-gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state open --json number,url \
-  --jq 'if length > 0 then "\(.[0].number) \(.[0].url)" else "" end'
+head=$(git rev-parse --abbrev-ref HEAD | jq -sRr 'rtrimstr("\n") | @uri')
+gh api "repos/{owner}/{repo}/pulls?head={owner}:$head&state=open" \
+  --jq 'if length > 0 then "\(.[0].number) \(.[0].html_url)" else "" end'
 ```
 
 **If no open PR exists** — write the body to a temp file, then create the PR. The title must be the commit title (first line, without the `Co-Authored-By` trailer). The body must be the commit body. **Write each bullet as a single unbroken line — do not hard-wrap at 80 chars, as continuation lines render as visible line breaks on GitHub.**
@@ -87,12 +90,15 @@ cat > /tmp/pr_body.txt << 'ENDBODY'
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ENDBODY
-gh pr create \
-  --title "<commit title>" \
-  --body-file /tmp/pr_body.txt
+gh api repos/{owner}/{repo}/pulls \
+  --raw-field title="<commit title>" \
+  --raw-field head="$(git rev-parse --abbrev-ref HEAD)" \
+  --raw-field base=main \
+  --raw-field body="$(cat /tmp/pr_body.txt)" \
+  --jq '.html_url'
 ```
 
-**If an open PR already exists** — synthesise an updated description from all commits on this branch since main, then update the PR via the GitHub API (`gh pr edit` can fail with a Projects classic deprecation error). **Write each bullet as a single unbroken line — do not hard-wrap at 80 chars.**
+**If an open PR already exists** — synthesise an updated description from all commits on this branch since main, then update the PR. **Write each bullet as a single unbroken line — do not hard-wrap at 80 chars.**
 
 ```bash
 git log main..HEAD --format="%s%n%n%b"   # all commit titles + bodies
