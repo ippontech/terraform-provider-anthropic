@@ -32,6 +32,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+
 	providerrors "github.com/ippontech/terraform-provider-anthropic/internal/errors"
 	providerdata "github.com/ippontech/terraform-provider-anthropic/internal/providerdata"
 )
@@ -40,6 +41,7 @@ import (
 var _ resource.Resource = &AgentResource{}
 var _ resource.ResourceWithImportState = &AgentResource{}
 var _ resource.ResourceWithConfigValidators = &AgentResource{}
+var _ resource.ResourceWithModifyPlan = &AgentResource{}
 
 func NewAgentResource() resource.Resource {
 	return &AgentResource{}
@@ -581,7 +583,7 @@ func (r *AgentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 								"version": schema.Int64Attribute{
 									Optional:            true,
 									Computed:            true,
-									MarkdownDescription: "Pinned version of the referenced agent (`agent` entries only). The API pins the latest version when omitted and echoes it back. Left unset, Terraform keeps the version the API holds, including one changed outside Terraform, without showing a change, and sends it back on later updates: set it to have Terraform enforce the version.",
+									MarkdownDescription: "Pinned version of the referenced agent (`agent` entries only). The API pins the latest version when omitted and echoes it back. Left unset, Terraform keeps the version its own writes pinned: a version changed outside Terraform shows as a change, with a warning, and the next apply sets the pinned version again. Set it to choose the version.",
 								},
 								"model": schema.StringAttribute{
 									Optional:            true,
@@ -735,6 +737,9 @@ func (r *AgentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
+	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
+		resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
+	}
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, applyMapping)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -764,6 +769,9 @@ func (r *AgentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
+	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
+		resp.Diagnostics.Append(refreshMultiagentPins(ctx, req.Private, resp.Private, agent)...)
+	}
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, readMapping)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -886,6 +894,9 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
+	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
+		resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
+	}
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, applyMapping)...)
 	if resp.Diagnostics.HasError() {
 		return
