@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -145,7 +146,7 @@ func dirTree(root string, sc scope) (tree, error) {
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 && sc.includesLink(fsys, name) {
+		if d.Type()&fs.ModeSymlink != 0 && sc.includesLink(root, fsys, name) {
 			return fmt.Errorf("%s is a symbolic link: the ratchet does not score through links, commit the file or the directory itself", name)
 		}
 		if !d.Type().IsRegular() || !sc.includes(name) {
@@ -164,22 +165,40 @@ func dirTree(root string, sc scope) (tree, error) {
 // includesLink reports whether a symbolic link stands where the scope checks
 // code: it is named like a file the scope includes, or leads to a directory
 // that holds such a file under the link's path, at any depth. A link to a
-// directory without Go code (fixtures, examples) hides no function. The links
-// found inside that directory are not followed in turn.
-func (s scope) includesLink(fsys fs.FS, name string) bool {
+// directory without Go code (fixtures, examples) hides no function.
+//
+// What cannot be inspected counts as code: another link inside that
+// directory, which the go command would follow in turn, and a directory that
+// cannot be read through the repository root, because the link leaves it.
+func (s scope) includesLink(root string, fsys fs.FS, name string) bool {
 	if s.includes(name) {
 		return true
 	}
+	// Through the operating system, as the go command reads it: a link that
+	// leads nowhere, or to a file not named like Go source, hides nothing.
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	// A Go file placed right under p would be in scope.
+	holdsScope := func(p string) bool { return s.includes(p + "/x.go") }
 	found := false
-	// A dangling link, or one that leaves the repository, cannot be walked:
-	// the go command reads nothing through it either.
 	_ = fs.WalkDir(fsys, name, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			found = holdsScope(p)
+		case d.IsDir():
+			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			found = s.includes(p) || holdsScope(p)
+		default:
+			found = s.includes(p)
+		}
+		if found {
+			return fs.SkipAll
+		}
 		if err != nil {
 			return fs.SkipDir
-		}
-		if !d.IsDir() && s.includes(p) {
-			found = true
-			return fs.SkipAll
 		}
 		return nil
 	})

@@ -62,11 +62,18 @@ func TestSymlinks(t *testing.T) {
 		"internal/outside":   "../cmd",
 		// Go code two levels down the linked directory.
 		"internal/deep": "../deep",
+		// Two links in a row: stash holds only a link to a package.
+		"internal/chained": "../stash",
+		// A package outside the repository, which cannot be inspected.
+		"internal/escaping": "../../outside",
 	}
 	for link, target := range refused {
 		t.Run(link, func(t *testing.T) {
 			dir := gitRepo(t)
 			writeFile(t, dir, "deep/x/y/z.go", "package y\n")
+			writeFile(t, dir, "hidden/big.go", "package hidden\n")
+			symlink(t, dir, "../hidden", "stash/inner")
+			writeFile(t, filepath.Dir(dir), "outside/ext.go", "package outside\n")
 			symlink(t, dir, target, link)
 			_, err := dirTree(dir, fixtureScope())
 			if err == nil || !strings.Contains(err.Error(), link+" is a symbolic link") {
@@ -103,6 +110,10 @@ func TestSymlinks(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "empty"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	// Out of scope by its own name, whatever it leads to.
+	writeFile(t, dir, "hidden/big.go", "package hidden\n")
+	symlink(t, dir, "../hidden", "stash/inner")
+	writeFile(t, filepath.Dir(dir), "outside/ext.go", "package outside\n")
 	for link, target := range map[string]string{
 		"internal/a/notes.txt":      "a.go",
 		"internal/a/link_test.go":   "a_test.go",
@@ -114,6 +125,9 @@ func TestSymlinks(t *testing.T) {
 		"internal/sdktest/linkedto": "../a",
 		"internal/a/examples":       "../../examples/agent",
 		"internal/emptydir":         "../empty",
+		"internal/_chained":         "../stash",
+		"internal/.escaping":        "../../outside",
+		"internal/a/testdata/out":   "../../../../outside",
 	} {
 		symlink(t, dir, target, link)
 	}
@@ -132,7 +146,11 @@ func TestSymlinks(t *testing.T) {
 
 func symlink(t *testing.T, dir, target, link string) {
 	t.Helper()
-	if err := os.Symlink(target, filepath.Join(dir, filepath.FromSlash(link))); err != nil {
+	path := filepath.Join(dir, filepath.FromSlash(link))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
 }
