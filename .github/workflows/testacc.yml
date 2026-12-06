@@ -34,6 +34,9 @@ permissions: {}
 # run id. The called run is told apart by `github.workflow`, which then carries the caller's name
 # (same page), where `github.event_name` is `workflow_dispatch` for a manual run and for a run
 # called by a dispatched semantic-release.yml alike.
+# `cancel-in-progress: false` binds the project's own runs only: any run of the repository can name
+# this group, which is why fork pull request runs wait for a maintainer's approval (RELEASE.md,
+# "Fork pull requests").
 concurrency:
   group: ${{ github.workflow == 'Acceptance Tests' && 'acceptance-tests-main' || github.run_id }}
   cancel-in-progress: false
