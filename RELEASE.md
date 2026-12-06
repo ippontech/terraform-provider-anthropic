@@ -220,7 +220,7 @@ No workflow file can prevent this, since the group names are readable and cancel
 1. `Settings > Actions > General > Approval for running fork pull request workflows from contributors`: select **Require approval for all external contributors**. The default, first-time contributors only, lets anyone with one merged pull request run a modified workflow unreviewed.
 2. Before clicking **Approve and run** on a fork pull request, open its **Files changed** tab and filter on `.github/`. Do not approve a run whose pull request adds or changes a `concurrency` block in a way that could reach either group (a literal name, or an expression that can evaluate to one); ask for the change to be removed, or close the pull request. The approval covers one push: each later push waits again, and gets the same check.
 
-Collaborators with write access are outside this control, as they are for a run's **Cancel** button: their branches run without approval.
+The setting exempts the repository's members and owners and every member of the `ippontech` organization, with or without write access here: their pull requests, from a fork included, run without approval. The control therefore covers people outside Ippon only.
 
 If a run was cancelled anyway: close the pull request, delete what the cancelled tests left in `terraform-tests`, and, when the `release` job itself was cancelled, compare the head of `main`, the newest `v*` tag and the draft releases before starting another release run, since semantic-release pushes the three one after the other.
 
