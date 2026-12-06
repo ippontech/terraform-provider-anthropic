@@ -18,11 +18,14 @@ Use `lifecycle_stage` (the API's `lifecycle`, renamed because `lifecycle` is a T
 retirement signal rather than `retires_at`, which can be revised and can be in the past on a model that is still
 `deprecated`.
 
+`id` is the ID the API resolves `model_id` to: the dated snapshot behind an alias (`claude-haiku-4-5` gives
+`claude-haiku-4-5-20251001`), or `model_id` itself for a model whose ID carries no date, such as `claude-sonnet-5-5`.
+
 ## Example Usage
 
 ```hcl
 data "anthropic_model" "example" {
-  model_id = "claude-sonnet-4-5"
+  model_id = "claude-sonnet-5-5"
 }
 
 output "model" {
@@ -33,15 +36,18 @@ output "model" {
 
 To be warned once the pinned model leaves `active`, add a check block. It warns on every plan and apply without stopping
 them. Under `terraform test`, though, a failed check fails the run unless the run lists it in `expect_failures`, so keep
-it out of a module that a test runs against the live API:
+it out of a module that a test runs against the live API. The check covers the `deprecated` window only: after
+retirement the API may stop serving the model, and the data source then fails with a 404 before any check or
+postcondition runs (`claude-sonnet-4-5` did in December 2026), so move to a newer model while the warning shows:
 
 ```hcl
 data "anthropic_model" "example" {
-  model_id = "claude-sonnet-4-5"
+  model_id = "claude-sonnet-5-5"
 }
 
-# Warns on every plan and apply once the pinned model is deprecated or retired,
-# without stopping them.
+# Warns on every plan and apply once the pinned model is deprecated, without
+# stopping them. After retirement the API may stop serving the model: the read
+# then fails with a 404 before the check runs.
 check "model_is_active" {
   assert {
     condition     = data.anthropic_model.example.lifecycle_stage == "active"
@@ -55,7 +61,7 @@ the data source then waits for it:
 
 ```hcl
 data "anthropic_model" "pinned" {
-  model_id = "claude-sonnet-4-5"
+  model_id = "claude-sonnet-5-5"
 
   lifecycle {
     postcondition {
