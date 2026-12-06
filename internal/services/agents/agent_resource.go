@@ -737,9 +737,7 @@ func (r *AgentResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
-		resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
-	}
+	resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, applyMapping)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -769,9 +767,7 @@ func (r *AgentResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
-		resp.Diagnostics.Append(refreshMultiagentPins(ctx, req.Private, resp.Private, agent)...)
-	}
+	resp.Diagnostics.Append(refreshMultiagentPins(ctx, req.Private, resp.Private, agent)...)
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, readMapping)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -894,9 +890,7 @@ func (r *AgentResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	if resp.Private != nil { // always set by the framework; nil when a unit test calls the method directly
-		resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
-	}
+	resp.Diagnostics.Append(recordMultiagentPins(ctx, resp.Private, agent)...)
 	resp.Diagnostics.Append(mapAgentResponseToState(ctx, agent, &data, applyMapping)...)
 	if resp.Diagnostics.HasError() {
 		return

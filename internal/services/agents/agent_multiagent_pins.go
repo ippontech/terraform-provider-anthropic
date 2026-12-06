@@ -60,6 +60,15 @@ type privateStateWriter interface {
 	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
 }
 
+// privateStatePointer is the framework's private-state pointer. It is always
+// set when the framework calls Create, Read or Update, and nil when a unit
+// test calls the method directly: recordMultiagentPins and
+// refreshMultiagentPins then record nothing.
+type privateStatePointer interface {
+	comparable
+	privateStateWriter
+}
+
 // multiagentAPIVersions returns the version of every agent reference the API
 // holds, by list. A `self` entry is in it under the owner's own ID, which is
 // how the API resolves it. An ID a list holds twice (an explicit reference to
@@ -153,13 +162,21 @@ func writeMultiagentPins(ctx context.Context, private privateStateWriter, pins m
 
 // recordMultiagentPins records the versions a Create or Update response
 // carries: they are the ones this write pinned.
-func recordMultiagentPins(ctx context.Context, private privateStateWriter, agent *anthropic.BetaManagedAgentsAgent) diag.Diagnostics {
+func recordMultiagentPins[W privateStatePointer](ctx context.Context, private W, agent *anthropic.BetaManagedAgentsAgent) diag.Diagnostics {
+	var unset W
+	if private == unset {
+		return nil
+	}
 	return writeMultiagentPins(ctx, private, multiagentPins{Pinned: multiagentAPIVersions(agent.Multiagent)})
 }
 
 // refreshMultiagentPins is the Read side: it reconciles the record with what
 // the API holds now.
-func refreshMultiagentPins(ctx context.Context, reader privateStateReader, writer privateStateWriter, agent *anthropic.BetaManagedAgentsAgent) diag.Diagnostics {
+func refreshMultiagentPins[W privateStatePointer](ctx context.Context, reader privateStateReader, writer W, agent *anthropic.BetaManagedAgentsAgent) diag.Diagnostics {
+	var unset W
+	if writer == unset {
+		return nil
+	}
 	recorded, diags := readMultiagentPins(ctx, reader)
 	if diags.HasError() {
 		return diags
