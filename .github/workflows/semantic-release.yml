@@ -14,11 +14,6 @@ on:
     - cron: '23 7 * * *'
     - cron: '23 12 * * *'
   workflow_dispatch:
-    inputs:
-      major:
-        description: Cut a major version if the commits since the last tag call for one (RELEASE.md, "Major versions")
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -54,10 +49,13 @@ jobs:
   # drift apart (a `--dry-run` of semantic-release would need the App token: it checks that it may
   # push before any plugin runs).
   #
-  # A major is never cut unattended: only a manual run started with the `major` input goes on when
-  # the analyzer answers `major`, and any other run fails here, before the live tests and before the
-  # App token exists. The answer comes from commit messages, which are pull request titles and
-  # descriptions: the tag of a major cannot be deleted (tag ruleset), so a maintainer confirms it.
+  # A major is never cut unattended: when the analyzer answers `major`, the run goes on only if the
+  # repository variable MAJOR_RELEASE_CONFIRMED holds the major about to be cut (`2` for v2.0.0),
+  # and fails here otherwise, before the live tests and before the App token exists. The answer
+  # comes from commit messages, which are pull request titles and descriptions: the tag of a major
+  # cannot be deleted (tag ruleset), so a maintainer confirms it. A variable, not a
+  # workflow_dispatch input (checkov CKV_GHA_7 keeps those empty): setting it takes a repository
+  # administrator, and it names one major, so it confirms nothing once that major is out.
   pending:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -104,8 +102,7 @@ jobs:
         id: check
         env:
           SCHEDULE: ${{ github.event.schedule }}
-          # Empty on a scheduled run.
-          MAJOR_CONFIRMED: ${{ inputs.major }}
+          MAJOR_CONFIRMED: ${{ vars.MAJOR_RELEASE_CONFIRMED }}
         run: |
           set -euo pipefail
           # Two lines on stdout, `last_tag=` and `release_type=`; the analysis log on stderr. Read
@@ -114,10 +111,14 @@ jobs:
           analysis=$(node .github/semantic-release/next-release.mjs)
           last=$(sed -n 's/^last_tag=//p' <<< "${analysis}")
           type=$(sed -n 's/^release_type=//p' <<< "${analysis}")
-          if [ "${type}" = major ] && [ "${MAJOR_CONFIRMED}" != true ]; then
-            echo "::error title=Unconfirmed major release::A commit since ${last:-the first commit} cuts a major version. Nothing is released until a maintainer starts this workflow by hand with the major input ticked, or reverts the commit (RELEASE.md, Major versions)."
-            echo "Release type since ${last:-the first commit}: major, not confirmed. Nothing is released." >> "${GITHUB_STEP_SUMMARY}"
-            exit 1
+          if [ "${type}" = major ]; then
+            last_major=$(sed -E 's/^v([0-9]+)\..*$/\1/' <<< "${last:-v0.0.0}")
+            next_major=$((last_major + 1))
+            if [ "${MAJOR_CONFIRMED}" != "${next_major}" ]; then
+              echo "::error title=Unconfirmed major release::A commit since ${last:-the first commit} cuts version ${next_major}.0.0. Nothing is released until a maintainer sets the repository variable MAJOR_RELEASE_CONFIRMED to ${next_major}, or reverts the commit (RELEASE.md, Major versions)."
+              echo "Release type since ${last:-the first commit}: major (${next_major}.0.0), not confirmed. Nothing is released." >> "${GITHUB_STEP_SUMMARY}"
+              exit 1
+            fi
           fi
           release=true
           if [ "${type}" = none ]; then
