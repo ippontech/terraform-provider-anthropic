@@ -108,8 +108,8 @@ func listPluginSource(dir, archive string) (pluginSource, error) {
 		return pluginSource{}, fmt.Errorf("source_dir %q is not a directory", dir)
 	}
 
-	// The walk goes through an os.Root, and reads each directory from a
-	// handle it has checked (walkPluginDir).
+	// The walk goes through an os.Root per directory, each opened from its
+	// parent's and checked against the parent's listing (walkPluginDir).
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return pluginSource{}, fmt.Errorf("unable to read source_dir %q: %w", dir, err)
@@ -117,7 +117,7 @@ func listPluginSource(dir, archive string) (pluginSource, error) {
 	defer func() { _ = r.Close() }()
 
 	var files []pluginSourceFile
-	err = walkPluginDir(r, root, ".", nil, &files)
+	err = walkPluginDir(r, root, ".", &files)
 	if err != nil {
 		return pluginSource{}, fmt.Errorf("unable to read source_dir %q: %w", dir, err)
 	}
@@ -140,64 +140,110 @@ func listPluginSource(dir, archive string) (pluginSource, error) {
 	return pluginSource{root: root, files: files}, nil
 }
 
-// walkPluginDir appends the regular files under dir (a path within the root,
-// with forward slashes) to files, leaving out Git metadata: a .git directory
-// (or the .git file of a worktree or submodule) is not plugin content, at any
-// depth.
+// walkPluginDir appends the regular files under the directory r is opened on
+// to files, leaving out Git metadata: a .git directory (or the .git file of a
+// worktree or submodule) is not plugin content, at any depth. dir is that
+// directory's path within source_dir, with forward slashes ("." for the root),
+// and only names the files: no path from source_dir is resolved again.
 //
-// Each directory is opened through the root and read from that handle, after
-// checking that the handle is the directory its parent's listing saw (listed;
-// nil for the root). A directory swapped for a link while the walk runs, to a
-// directory outside source_dir or inside it (its .git, say), fails the
-// listing instead of adding that directory's files under another name. The
-// entries' FileInfo come from the same handle (lstatat).
+// Every step is relative to a directory handle. The names come from r's own
+// directory, each entry's type and identity from Root.Lstat on r (fstatat
+// with AT_SYMLINK_NOFOLLOW on Unix, a handle opened on the entry without
+// following a link on Windows), and a subdirectory is opened by its single
+// name under r, then checked against that Lstat (openListedDir). A directory
+// swapped for a link while the walk runs, to a directory outside source_dir
+// or inside it (its .git, say), therefore either fails the listing, when the
+// swap precedes the open, or changes nothing, when it follows it: the walk
+// keeps reading the directory it opened, and the read of each file then
+// refuses whatever the path leads to by then (sourceReader.copy).
 //
-// Limit: on Windows, Go reads the file IDs that os.SameFile compares with
-// the directory listing on NTFS, but on a file system that does not report
-// them (FAT, some network shares) it loads them later by opening the path
-// again, so a swap there goes unnoticed. Taking the ID from an open handle
-// at listing time would not help: Go has no way to open a file on Windows
-// without following a link in its last component, so the handle could be a
-// link's target.
-func walkPluginDir(r *os.Root, root, dir string, listed os.FileInfo, files *[]pluginSourceFile) error {
-	onDisk := filepath.Join(root, filepath.FromSlash(dir))
-	f, err := r.OpenFile(filepath.FromSlash(dir), openFlags, 0)
+// The explicit Lstat is on purpose. fs.DirEntry.Info is only documented to
+// describe the entry "at the time of the read or later": up to Go 1.25 it
+// was an lstat of the full path on Unix, which followed a link swapped in
+// for the directory and returned the identity of a file under .git.
+func walkPluginDir(r *os.Root, root, dir string, files *[]pluginSourceFile) error {
+	names, err := readRootNames(r)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || (listed != nil && !os.SameFile(info, listed)) {
-		return fmt.Errorf("%q is no longer the directory that was listed: symbolic links cannot be uploaded", onDisk)
-	}
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.Name() == gitMetadataName {
+	for _, name := range names {
+		if name == gitMetadataName {
 			continue
 		}
-		p := path.Join(dir, e.Name())
-		info, err := e.Info()
+		p := path.Join(dir, name)
+		onDisk := filepath.Join(root, filepath.FromSlash(p))
+		info, err := r.Lstat(name)
 		if err != nil {
 			return err
 		}
 		switch {
 		case info.IsDir():
-			if err := walkPluginDir(r, root, p, info, files); err != nil {
+			if err := walkListedDir(r, root, p, name, info, files); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():
-			*files = append(*files, pluginSourceFile{name: p, path: filepath.Join(root, filepath.FromSlash(p)), size: info.Size(), info: info})
+			*files = append(*files, pluginSourceFile{name: p, path: onDisk, size: info.Size(), info: info})
 		default:
-			return fmt.Errorf("%q is not a regular file: symbolic links and special files cannot be uploaded", filepath.Join(root, filepath.FromSlash(p)))
+			return fmt.Errorf("%q is not a regular file: symbolic links and special files cannot be uploaded", onDisk)
 		}
 	}
 	return nil
+}
+
+// walkListedDir walks the subdirectory name of parent, which parent's listing
+// saw as listed.
+func walkListedDir(parent *os.Root, root, dir, name string, listed os.FileInfo, files *[]pluginSourceFile) error {
+	sub, err := openListedDir(parent, filepath.Join(root, filepath.FromSlash(dir)), name, listed)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sub.Close() }()
+	return walkPluginDir(sub, root, dir, files)
+}
+
+// openListedDir opens the subdirectory name of parent as a root of its own,
+// and checks that it is the directory parent's listing saw (listed). The open
+// refuses a link that leaves parent's directory (to source_dir's own .git,
+// say) and follows one that stays under it, so a directory swapped for
+// either since the listing is refused here. onDisk is its path, for the
+// message.
+func openListedDir(parent *os.Root, onDisk, name string, listed os.FileInfo) (*os.Root, error) {
+	sub, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, fmt.Errorf("unable to open %q: %w", onDisk, err)
+	}
+	// The identity comes from a handle on the directory sub holds, not from
+	// its name under parent, which may lead elsewhere by now.
+	info, err := statRootDir(sub)
+	if err == nil && (!info.IsDir() || !os.SameFile(info, listed)) {
+		err = fmt.Errorf("%q is no longer the directory that was listed: symbolic links cannot be uploaded", onDisk)
+	}
+	if err != nil {
+		_ = sub.Close()
+		return nil, err
+	}
+	return sub, nil
+}
+
+// statRootDir returns the FileInfo of the directory r is opened on.
+func statRootDir(r *os.Root) (os.FileInfo, error) {
+	f, err := r.OpenFile(".", openFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Stat()
+}
+
+// readRootNames returns the names of the entries of the directory r is opened
+// on, and nothing else about them: see walkPluginDir.
+func readRootNames(r *os.Root) ([]string, error) {
+	f, err := r.OpenFile(".", openFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Readdirnames(-1)
 }
 
 // statOpen returns the FileInfo of path read from an open handle.
