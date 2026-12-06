@@ -43,7 +43,18 @@ resource "anthropic_federation_rule" "gha_deploy" {
   issuer_id   = anthropic_federation_issuer.github_actions.id
 
   match = {
-    subject_prefix = "repo:my-org/my-repo:ref:refs/heads/main"
+    # GitHub's immutable subject format: owner ID and repository ID after
+    # each "@". A repository still on the older name format has
+    # "repo:my-org/my-repo:ref:refs/heads/main" instead.
+    subject_prefix = "repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main"
+    # Names can be registered again by someone else after a rename, a
+    # transfer or a deletion; GitHub's numeric IDs are not reused. Keep these
+    # claims with either subject format (placeholders; print yours with
+    # `gh api repos/my-org/my-repo --jq '.id, .owner.id'`).
+    claims = {
+      repository_id       = "123456789"
+      repository_owner_id = "12345678"
+    }
   }
 
   target = {
