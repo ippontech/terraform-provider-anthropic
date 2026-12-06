@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { hasBreakingMarker, reviewedMessage, titleAndDescription, violations } from "./commit-message.mjs";
+import { hasBreakingMarker, reviewedMessage, titleAndDescription, violations, withoutRevertedPairs } from "./commit-message.mjs";
 import { analyzeCommits, generateNotes } from "./reviewed-commits.mjs";
 
 const PLUGIN = "./.github/semantic-release/reviewed-commits.mjs";
@@ -92,10 +92,44 @@ test("hasBreakingMarker reads the first line only", () => {
   assert.ok(!hasBreakingMarker('Revert "feat!: a"'));
 });
 
-test("reviewedMessage leaves a message without a keyword untouched", () => {
+test("reviewedMessage rewrites only the keywords after the first line, keeping their letters", () => {
   const message = "feat: a (#1)\n\nCloses #2. Not a breaking\nchange at all.";
   assert.equal(reviewedMessage("feat: a (#1)\n\nCloses #2."), "feat: a (#1)\n\nCloses #2.");
   assert.doesNotMatch(reviewedMessage(message), /BREAKING[\s-]+CHANGE/i);
+  assert.equal(reviewedMessage("docs: explain the breaking-change policy"), "docs: explain the breaking-change policy");
+  assert.equal(reviewedMessage("fix: handle breaking changes (#3)\n\nBreaking change: none"), "fix: handle breaking changes (#3)\n\nBreaking_change: none");
+});
+
+test("the title of an unmarked commit reaches the release notes as written", async () => {
+  const notes = await generateNotes(pluginConfig, context("fix: handle breaking changes in the parser (#3)\n\nBREAKING CHANGE: no"));
+  assert.match(notes, /handle breaking changes in the parser/);
+  assert.doesNotMatch(notes, /BREAKING/);
+});
+
+test("a squashed revert cancels the commit it names, for the bump and for the notes", async () => {
+  const mistake = "feat!: drop the old attribute (#12)\n\nBREAKING CHANGE: gone";
+  const revert = 'Revert "feat!: drop the old attribute (#12)" (#13)\n\nReverts ippontech/terraform-provider-anthropic#12';
+  assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", revert, mistake)), "patch");
+  assert.equal(await analyzeCommits(pluginConfig, context(revert, mistake, "chore: a (#11)")), null);
+  const notes = await generateNotes(pluginConfig, context("fix: b (#14)", revert, mistake));
+  assert.doesNotMatch(notes, /BREAKING|old attribute/);
+  // With the trailer `git revert` writes, too: the parser's own handling misses the ` (#13)` title.
+  const trailer = `${revert}\n\nThis reverts commit ${"1".padStart(40, "0")}.`;
+  assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", trailer, mistake)), "patch");
+});
+
+test("withoutRevertedPairs pairs a revert with the nearest older commit of that exact title", () => {
+  const commit = (message) => ({ message });
+  const titles = (commits) => withoutRevertedPairs(commits.map(commit)).map(({ message }) => message);
+  assert.deepEqual(titles(['Revert "feat!: a (#1)" (#2)', "feat!: a (#1)"]), []);
+  // The revert comes after its target: an older commit named like one is not a revert of it.
+  assert.deepEqual(titles(["feat!: a (#1)", 'Revert "feat!: a (#1)" (#2)']), ["feat!: a (#1)", 'Revert "feat!: a (#1)" (#2)']);
+  // Another title, or a target outside the list (already released): nothing is dropped.
+  assert.deepEqual(titles(['Revert "feat!: a (#9)" (#2)', "feat!: a (#1)"]), ['Revert "feat!: a (#9)" (#2)', "feat!: a (#1)"]);
+  // A revert of the revert brings the first commit back.
+  assert.deepEqual(titles(['Revert "Revert "feat!: a (#1)" (#2)" (#3)', 'Revert "feat!: a (#1)" (#2)', "feat!: a (#1)"]), ["feat!: a (#1)"]);
+  // One revert cancels one commit.
+  assert.deepEqual(titles(['Revert "fix: a"', "fix: a", "fix: a"]), ["fix: a"]);
 });
 
 test("violations: breaking-change lines need the marker of the title", () => {
@@ -105,6 +139,7 @@ test("violations: breaking-change lines need the marker of the title", () => {
   }
   assert.equal(violations("docs: explain", "`BREAKING CHANGE:` footers are ignored").length, 1);
   assert.deepEqual(violations("docs: explain", "This is not a breaking change.\nA `BREAKING CHANGE` footer is ignored."), []);
+  assert.deepEqual(violations("chore(deps): update x", "### ⚠ BREAKING CHANGES\n\n* drop Node 18"), []);
   assert.deepEqual(violations("feat: add a thing", null), []);
   assert.deepEqual(violations("feat: add a thing", ""), []);
 });

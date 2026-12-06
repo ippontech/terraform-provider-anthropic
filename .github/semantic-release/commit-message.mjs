@@ -14,11 +14,13 @@ const BREAKING_HEADER = /^(\w*)(?:\((.*)\))?!: (.*)$/;
 // Wider than the parser's own note pattern (`^[\s|*]*(BREAKING CHANGE|BREAKING-CHANGE)[:\s]+`,
 // case-insensitive, conventional-commits-parser regex.js): any run of blanks or dashes between the
 // two words, anywhere in the text.
-const BREAKING_KEYWORD = /BREAKING[\s-]+CHANGE/gi;
+const BREAKING_KEYWORD = /(BREAKING)[\s-]+(CHANGE)/gi;
 
 // A line that opens with the keyword after anything but a letter or a digit: the parser's own
-// prefixes (blanks, `|`, `*`), and also `<!--`, `>`, `-`, a backtick.
-const BREAKING_LINE = /^[^\p{L}\p{N}]*BREAKING[\s-]+CHANGE/iu;
+// prefixes (blanks, `|`, `*`), and also `<!--`, `>`, `-`, a backtick. The keyword must end there:
+// the `### ⚠ BREAKING CHANGES` heading of upstream release notes, which Renovate quotes in a
+// reviewed pull request, is no note for the parser either.
+const BREAKING_LINE = /^[^\p{L}\p{N}]*BREAKING[\s-]+CHANGE(?![\p{L}\p{N}])/iu;
 
 // GitHub skips the workflows of a push whose head commit message holds one of the first five
 // (testacc.yml on `main`), or the `skip-checks: true` trailer; semantic-release leaves out of its
@@ -39,6 +41,10 @@ const SKIP_DIRECTIVES = [
 const REVERT_TRAILER = /This reverts commit \w+/i;
 const REVERT_HEADER = /^(?:Revert|revert:)\s/i;
 
+// The title GitHub's Revert button gives a pull request, once squashed by the merge queue:
+// `Revert "<title of the reverted commit>" (#N)`.
+const SQUASHED_REVERT = /^Revert "(.+)"(?: \(#\d+\))?$/;
+
 function split(message) {
   const [header = "", ...rest] = message.trim().split(/\r?\n/);
   return { header, body: rest.join("\n") };
@@ -50,10 +56,44 @@ export function hasBreakingMarker(message) {
 }
 
 // The message as the commit analyzer and the notes generator may read it: unchanged under a title
-// with the `!` marker, and with every breaking-change keyword defused otherwise, so the parser
-// finds no note in it.
+// with the `!` marker, and otherwise with every breaking-change keyword after the first line
+// defused (an underscore between its two words), so the parser finds no note in it. The first line
+// stays as written: the parser reads no note from it, and it is the entry of the release notes.
 export function reviewedMessage(message) {
-  return hasBreakingMarker(message) ? message : message.replace(BREAKING_KEYWORD, "BREAKING_CHANGE");
+  if (hasBreakingMarker(message)) {
+    return message;
+  }
+  const end = message.search(/\r?\n/);
+  if (end === -1) {
+    return message;
+  }
+  return message.slice(0, end) + message.slice(end).replace(BREAKING_KEYWORD, "$1_$2");
+}
+
+// The commits without the pairs a squashed revert cancels: a commit titled `Revert "<title>"` and
+// the nearest older commit whose title is exactly <title>, ` (#N)` suffix included. The parser's
+// own revert handling needs the `This reverts commit <hash>.` trailer and a title without the
+// ` (#N)` the merge queue appends, so it never matches a revert merged here; without this, a `!`
+// title merged by mistake would call for a major for ever. A revert of a revert cancels the
+// revert, and the first commit counts again. `commits` is newest first, as `git log` and
+// semantic-release give them; a revert whose target is not in the list is kept.
+export function withoutRevertedPairs(commits) {
+  const dropped = new Set();
+  commits.forEach((commit, index) => {
+    if (dropped.has(index)) {
+      return;
+    }
+    const match = split(commit.message).header.match(SQUASHED_REVERT);
+    if (!match) {
+      return;
+    }
+    const target = commits.findIndex((older, at) => at > index && !dropped.has(at) && split(older.message).header === match[1]);
+    if (target !== -1) {
+      dropped.add(index);
+      dropped.add(target);
+    }
+  });
+  return commits.filter((_, index) => !dropped.has(index));
 }
 
 // The reasons a pull request title and description (or a commit message, split the same way) must

@@ -243,7 +243,8 @@ Two settings keep it out:
   commit body from the PR description, with no step to edit it, so before queueing a reviewed
   dependency PR, delete from its description any upstream text that should not reach the release
   notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line: the `commit-message` check fails on a
-  line that opens with it, and on a skip directive quoted from upstream. A held group shows the notes of the
+  line that opens with it (not on a `BREAKING CHANGES` heading), and on a skip directive quoted from upstream. If Renovate
+  rewrites the description afterwards, the check fails again: edit it again before queueing. A held group shows the notes of the
   updates that hold it; the others in the group (an automerged member of `CI tool versions` held
   by tflint, say) keep them off.
 
