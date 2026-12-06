@@ -4,8 +4,7 @@ description: >
   Updates the GitHub PR description for the current branch based on the work
   done in the current Claude session. Use after any meaningful change to a PR
   (feature, fix, refactor, docs). Invoked automatically when Claude stops if
-  an open PR exists for the current branch. Also works inside Vibe Kanban
-  worktrees (vk/* branches) by resolving the PR via the VK issue context.
+  an open PR exists for the current branch.
 model: sonnet
 ---
 
@@ -34,33 +33,20 @@ git diff main...HEAD --stat          # files changed vs main
 
 ### Step 2 — Find the open PR
 
-#### Normal branch
+Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql`: Claude Code cloud sessions refuse GitHub GraphQL (403), which those commands use. `{owner}` and `{repo}` are placeholders `gh api` fills in from the current repository's remote.
+
+The head owner comes from the branch's push remote, not from `{owner}`: with a fork as `origin` and an `upstream` remote, `gh api` resolves `{owner}/{repo}` to the upstream repository, which is the PR's base but not where the branch lives.
 
 ```bash
-gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state open --json number,url \
-  --jq 'if length > 0 then "number=\(.[0].number) url=\(.[0].url)" else "" end'
+branch=$(git rev-parse --abbrev-ref HEAD)
+remote=$(git config "branch.$branch.remote" || echo origin)
+head_owner=$(git remote get-url "$remote" | sed -E 's#(\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\1#')
+head=$(printf %s "$head_owner:$branch" | jq -sRr @uri)
+gh api "repos/{owner}/{repo}/pulls?head=$head&state=open" \
+  --jq 'if length > 0 then .[0] | {number, url: .html_url, body} else empty end'
 ```
 
-If an open PR exists, proceed to Step 3.
-
-#### Vibe Kanban worktree (branch starts with `vk/`)
-
-Vibe Kanban sessions run in worktrees on `vk/<id>-<name>` branches that have
-no direct PR. In this case:
-
-1. Call `mcp__vibe_kanban__get_context` to get the current workspace/issue.
-2. From the returned issue body, extract all branch names referenced (look for
-   lines matching `feat/...`, `fix/...`, `chore/...`, or a `## Branch` section).
-3. For each extracted branch, call `mcp__github__pull_request_read` (method:
-   `get`) to check for an open PR.
-4. Collect all open PRs found and run Steps 3–4 for **each one** — write a
-   separate description per PR reflecting what changed in that PR specifically.
-
-If `get_context` is unavailable or returns no useful issue, stop silently.
-
-#### Fallback
-
-If no open PR is found by any method above, stop silently.
+If an open PR exists, keep its current `body` for Step 3 and proceed. If none is found, stop silently.
 
 ### Step 3 — Write the updated description
 
@@ -85,7 +71,7 @@ Use this structure:
 ```
 
 Guidelines:
-- Preserve any existing "Closes #N" or issue references from the old description
+- Preserve any existing "Closes #N" or issue references from the current `body` read in Step 2: Step 4 replaces the whole description, and a dropped `Closes #N` leaves the issue open after merge
 - One bullet per logical change — do not list individual files
 - Do not invent claims about behaviour you have not observed in this session
 - Keep it concise: a reviewer should understand the PR in under 30 seconds
@@ -93,8 +79,7 @@ Guidelines:
 
 ### Step 4 — Update the PR
 
-Use the GitHub API to update the PR (`gh pr edit` can fail with a Projects
-classic deprecation error):
+Update the PR through the REST API:
 
 ```bash
 cat > /tmp/pr_body.txt << 'ENDBODY'
