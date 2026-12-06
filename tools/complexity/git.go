@@ -167,17 +167,18 @@ func dirTree(root string, sc scope) (tree, error) {
 // that holds such a file under the link's path, at any depth. A link to a
 // directory without Go code (fixtures, examples) hides no function.
 //
-// What cannot be inspected counts as code: another link inside that
+// What cannot be inspected counts as code: a link to a directory inside that
 // directory, which the go command would follow in turn, and a directory that
-// cannot be read through the repository root, because the link leaves it.
+// cannot be read through the repository root, because the link leaves it. A
+// link found there that leads to a file not named like Go source, or nowhere,
+// hides nothing.
 func (s scope) includesLink(root string, fsys fs.FS, name string) bool {
 	if s.includes(name) {
 		return true
 	}
 	// Through the operating system, as the go command reads it: a link that
 	// leads nowhere, or to a file not named like Go source, hides nothing.
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
-	if err != nil || !info.IsDir() {
+	if !leadsToDir(root, name) {
 		return false
 	}
 	// A Go file placed right under p would be in scope.
@@ -190,7 +191,7 @@ func (s scope) includesLink(root string, fsys fs.FS, name string) bool {
 		case d.IsDir():
 			return nil
 		case d.Type()&fs.ModeSymlink != 0:
-			found = s.includes(p) || holdsScope(p)
+			found = s.includes(p) || (holdsScope(p) && leadsToDir(root, p))
 		default:
 			found = s.includes(p)
 		}
@@ -203,4 +204,11 @@ func (s scope) includesLink(root string, fsys fs.FS, name string) bool {
 		return nil
 	})
 	return found
+}
+
+// leadsToDir reports whether a slash-separated path of the repository is a
+// directory once its symbolic links are resolved.
+func leadsToDir(root, name string) bool {
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
+	return err == nil && info.IsDir()
 }

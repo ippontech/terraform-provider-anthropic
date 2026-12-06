@@ -64,6 +64,8 @@ func TestSymlinks(t *testing.T) {
 		"internal/deep": "../deep",
 		// Two links in a row: stash holds only a link to a package.
 		"internal/chained": "../stash",
+		// A link to a Go file inside the linked directory.
+		"internal/nestedfile": "../nested",
 		// A package outside the repository, which cannot be inspected.
 		"internal/escaping": "../../outside",
 	}
@@ -73,6 +75,7 @@ func TestSymlinks(t *testing.T) {
 			writeFile(t, dir, "deep/x/y/z.go", "package y\n")
 			writeFile(t, dir, "hidden/big.go", "package hidden\n")
 			symlink(t, dir, "../hidden", "stash/inner")
+			symlink(t, dir, "../hidden/big.go", "nested/linked.go")
 			writeFile(t, filepath.Dir(dir), "outside/ext.go", "package outside\n")
 			symlink(t, dir, target, link)
 			_, err := dirTree(dir, fixtureScope())
@@ -107,6 +110,11 @@ func TestSymlinks(t *testing.T) {
 	writeFile(t, dir, "examples/agent/sub/only_test.go", "package sub\n")
 	writeFile(t, dir, "examples/agent/testdata/x.go", "package x\n")
 	writeFile(t, dir, "examples/agent/_draft/x.go", "package x\n")
+	// Links inside a linked directory that lead to no package: a file not
+	// named like Go source, and nowhere.
+	writeFile(t, dir, "examples/README.md", "# not Go\n")
+	symlink(t, dir, "../README.md", "examples/agent/README.md")
+	symlink(t, dir, "nowhere", "examples/agent/dangling")
 	if err := os.Mkdir(filepath.Join(dir, "empty"), 0o750); err != nil {
 		t.Fatal(err)
 	}
