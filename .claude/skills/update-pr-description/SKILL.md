@@ -92,10 +92,3 @@ gh api repos/{owner}/{repo}/pulls/<number> \
 ```
 
 Report the PR URL back to the user.
-
-Then write the sentinel file to suppress the Stop hook for 5 minutes:
-
-```bash
-branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
-touch "/tmp/claude-pr-desc-done-$(echo "$branch" | tr '/' '-')"
-```
