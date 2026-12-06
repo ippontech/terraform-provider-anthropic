@@ -74,11 +74,14 @@ git push -u origin <branch-name>
 
 Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql`: Claude Code cloud sessions refuse GitHub GraphQL (403), which those commands use. `{owner}` and `{repo}` are placeholders `gh api` fills in from the current repository's remote.
 
-Then check whether an open PR already exists for this branch:
+Then check whether an open PR already exists for this branch. The head owner comes from the branch's push remote, not from `{owner}`: with a fork as `origin` and an `upstream` remote, `gh api` resolves `{owner}/{repo}` to the upstream repository, which is the PR's base but not where the branch lives.
 
 ```bash
-head=$(git rev-parse --abbrev-ref HEAD | jq -sRr 'rtrimstr("\n") | @uri')
-gh api "repos/{owner}/{repo}/pulls?head={owner}:$head&state=open" \
+branch=$(git rev-parse --abbrev-ref HEAD)
+remote=$(git config "branch.$branch.remote" || echo origin)
+head_owner=$(git remote get-url "$remote" | sed -E 's#(\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\1#')
+head=$(printf %s "$head_owner:$branch" | jq -sRr @uri)
+gh api "repos/{owner}/{repo}/pulls?head=$head&state=open" \
   --jq 'if length > 0 then "\(.[0].number) \(.[0].html_url)" else "" end'
 ```
 
@@ -90,9 +93,12 @@ cat > /tmp/pr_body.txt << 'ENDBODY'
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ENDBODY
+branch=$(git rev-parse --abbrev-ref HEAD)
+remote=$(git config "branch.$branch.remote" || echo origin)
+head_owner=$(git remote get-url "$remote" | sed -E 's#(\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\1#')
 gh api repos/{owner}/{repo}/pulls \
   --raw-field title="<commit title>" \
-  --raw-field head="$(git rev-parse --abbrev-ref HEAD)" \
+  --raw-field head="$head_owner:$branch" \
   --raw-field base=main \
   --raw-field body="$(cat /tmp/pr_body.txt)" \
   --jq '.html_url'

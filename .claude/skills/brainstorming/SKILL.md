@@ -73,8 +73,9 @@ Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql
 First check that no open issue already covers the resource or data source:
 
 ```bash
+repo=$(gh api repos/{owner}/{repo} --jq '.full_name')   # the repository the issues are created in
 gh api -X GET search/issues \
-  -f q='repo:ippontech/terraform-provider-anthropic is:issue is:open <resource name>' \
+  -f q="repo:$repo is:issue is:open <resource name>" \
   --jq '.items[] | "\(.number) \(.title) \(.html_url)"'
 ```
 

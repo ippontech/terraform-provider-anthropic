@@ -35,13 +35,18 @@ git diff main...HEAD --stat          # files changed vs main
 
 Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql`: Claude Code cloud sessions refuse GitHub GraphQL (403), which those commands use. `{owner}` and `{repo}` are placeholders `gh api` fills in from the current repository's remote.
 
+The head owner comes from the branch's push remote, not from `{owner}`: with a fork as `origin` and an `upstream` remote, `gh api` resolves `{owner}/{repo}` to the upstream repository, which is the PR's base but not where the branch lives.
+
 ```bash
-head=$(git rev-parse --abbrev-ref HEAD | jq -sRr 'rtrimstr("\n") | @uri')
-gh api "repos/{owner}/{repo}/pulls?head={owner}:$head&state=open" \
-  --jq 'if length > 0 then "number=\(.[0].number) url=\(.[0].html_url)" else "" end'
+branch=$(git rev-parse --abbrev-ref HEAD)
+remote=$(git config "branch.$branch.remote" || echo origin)
+head_owner=$(git remote get-url "$remote" | sed -E 's#(\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\1#')
+head=$(printf %s "$head_owner:$branch" | jq -sRr @uri)
+gh api "repos/{owner}/{repo}/pulls?head=$head&state=open" \
+  --jq 'if length > 0 then .[0] | {number, url: .html_url, body} else empty end'
 ```
 
-If an open PR exists, proceed to Step 3. If none is found, stop silently.
+If an open PR exists, keep its current `body` for Step 3 and proceed. If none is found, stop silently.
 
 ### Step 3 — Write the updated description
 
@@ -66,7 +71,7 @@ Use this structure:
 ```
 
 Guidelines:
-- Preserve any existing "Closes #N" or issue references from the old description
+- Preserve any existing "Closes #N" or issue references from the current `body` read in Step 2: Step 4 replaces the whole description, and a dropped `Closes #N` leaves the issue open after merge
 - One bullet per logical change — do not list individual files
 - Do not invent claims about behaviour you have not observed in this session
 - Keep it concise: a reviewer should understand the PR in under 30 seconds
