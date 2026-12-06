@@ -133,6 +133,10 @@ jobs:
   # exercises its "Install Node.js" step. Renovate bumps NODE_VERSION alone: merged without its
   # NODE_SHA256, the pair would fail every release run. This job downloads the archive and checks
   # the pair on the pull request instead; it holds no secret.
+  #
+  # With that Node.js it then installs the locked release toolchain and runs its tests
+  # (.github/semantic-release/*.test.mjs): what the commit analyzer and the notes generator make of
+  # a commit message under .releaserc, which nothing else exercises before a release run.
   node-digest:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -146,6 +150,7 @@ jobs:
           allowed-endpoints: >
             github.com:443
             nodejs.org:443
+            registry.npmjs.org:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +168,19 @@ jobs:
           curl --proto '=https' --tlsv1.2 -fsSL -o "${RUNNER_TEMP}/${archive}" \
             "https://nodejs.org/dist/v${version}/${archive}"
           echo "${sha}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          install_dir="${RUNNER_TEMP}/node"
+          mkdir -p "${install_dir}"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${install_dir}" --strip-components=1
+          echo "${install_dir}/bin" >> "${GITHUB_PATH}"
+
+      # Same install as semantic-release.yml: the committed lockfile, no lifecycle script.
+      - name: Install semantic-release and plugins
+        working-directory: .github/semantic-release
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test the release tooling
+        working-directory: .github/semantic-release
+        run: node --test
 
   checkov:
     runs-on: ubuntu-latest

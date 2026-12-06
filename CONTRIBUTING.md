@@ -170,9 +170,9 @@ To generate changelog, Pull Requests and Commit messages must follow [convention
 - `ci:` for CI purpose
 - `chore:` for chores stuff
 
-We use the `chore` prefix to generate a new release and for changelog generation (the label '[skip ci]' allows us to skip CI). It can be used for `chore: update changelog` commit message by example.
-
 We squash-merge PRs. The title of the PR is the commit title (commit type + scope + short description) and the description of the PR is the commit body. A `deps` scope never cuts a major release, whatever the body says (`RELEASE.md`): give a breaking dependency migration another scope, such as `feat(sdk)!:`.
+
+Because the description becomes part of the commit, the `commit-message` check reads it, on every edit and again in the merge queue (`RELEASE.md`, "What a commit message may say"). Only the `!` of the title marks a breaking change: a `BREAKING CHANGE:` line in the description is ignored by the release under a title without it, and the check fails on a description line that opens with those words. It also fails on a skip directive such as `[skip ci]` anywhere in the title or the description, even quoted, and on a `This reverts commit <hash>` trailer under a title that is not a revert. Reword the line to pass.
 
 ## Dependency Updates
 

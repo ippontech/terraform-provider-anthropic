@@ -5,76 +5,75 @@
   ],
   "plugins": [
     [
-      "@semantic-release/commit-analyzer",
+      "./.github/semantic-release/reviewed-commits.mjs",
       {
-        "preset": "conventionalcommits",
-        "releaseRules": [
-          {
-            "type": "chore",
-            "scope": "deps",
-            "release": false
-          },
-          {
-            "type": "fix",
-            "scope": "deps",
-            "release": "patch"
-          },
-          {
-            "type": "build",
-            "release": "patch"
-          },
-          {
-            "type": "perf",
-            "release": "patch"
-          },
-          {
-            "type": "refactor",
-            "release": "patch"
-          },
-          {
-            "type": "docs",
-            "release": "patch"
-          }
-        ]
-      }
-    ],
-    [
-      "@semantic-release/release-notes-generator",
-      {
-        "preset": "conventionalcommits",
-        "presetConfig": {
-          "types": [
+        "commitAnalyzer": {
+          "preset": "conventionalcommits",
+          "releaseRules": [
             {
-              "type": "feat",
-              "section": "✨ Features",
-              "hidden": false
+              "type": "chore",
+              "scope": "deps",
+              "release": false
             },
             {
               "type": "fix",
-              "section": "🐛 Bug Fixes",
-              "hidden": false
+              "scope": "deps",
+              "release": "patch"
             },
             {
               "type": "build",
-              "section": "📦 Build",
-              "hidden": false
+              "release": "patch"
             },
             {
               "type": "perf",
-              "section": "⚡️ Performance",
-              "hidden": false
+              "release": "patch"
             },
             {
               "type": "refactor",
-              "section": "♻️ Refactoring",
-              "hidden": false
+              "release": "patch"
             },
             {
               "type": "docs",
-              "section": "📚 Documentation",
-              "hidden": false
+              "release": "patch"
             }
           ]
+        },
+        "releaseNotesGenerator": {
+          "preset": "conventionalcommits",
+          "presetConfig": {
+            "types": [
+              {
+                "type": "feat",
+                "section": "✨ Features",
+                "hidden": false
+              },
+              {
+                "type": "fix",
+                "section": "🐛 Bug Fixes",
+                "hidden": false
+              },
+              {
+                "type": "build",
+                "section": "📦 Build",
+                "hidden": false
+              },
+              {
+                "type": "perf",
+                "section": "⚡️ Performance",
+                "hidden": false
+              },
+              {
+                "type": "refactor",
+                "section": "♻️ Refactoring",
+                "hidden": false
+              },
+              {
+                "type": "docs",
+                "section": "📚 Documentation",
+                "hidden": false
+              }
+            ]
+          }
         }
       }
     ],

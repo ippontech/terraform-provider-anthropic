@@ -232,16 +232,18 @@ line written upstream could reach the release decision, the release notes and `C
 Two settings keep it out:
 
 - `.releaserc` gives the `deps` scope its own rules: a `chore(deps)` commit cuts no release and a
-  `fix(deps)` commit a patch, whatever its body says. Without them, the analyzer's default rule
-  (a breaking note cuts a major) applies to any commit type. The `---` line Renovate puts before its
+  `fix(deps)` commit a patch, whatever its body says. The `---` line Renovate puts before its
   release notes already hides them from the commit parser, but a line of two dashes in the upstream
-  text ends that and lets the next `BREAKING CHANGE:` line through.
+  text ends that and lets the next `BREAKING CHANGE:` line through. Since then, the release tooling
+  ignores such a line in any commit whose title has no `!`, whatever its type and scope
+  (`RELEASE.md`, "What a commit message may say"); the `deps` rules stay as a second barrier.
 - The automerge rule sets `fetchChangeLogs` to `off`, so an automerged PR, which no maintainer reads,
   carries no upstream text. The rules that hold an update for review set it back to `pr`, and so does
   `vulnerabilityAlerts`: the maintainer reads the notes before merging. The merge queue builds the
   commit body from the PR description, with no step to edit it, so before queueing a reviewed
   dependency PR, delete from its description any upstream text that should not reach the release
-  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line. A held group shows the notes of the
+  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line: the `commit-message` check fails on a
+  line that opens with it, and on a skip directive quoted from upstream. A held group shows the notes of the
   updates that hold it; the others in the group (an automerged member of `CI tool versions` held
   by tflint, say) keep them off.
 

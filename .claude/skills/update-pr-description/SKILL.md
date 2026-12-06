@@ -73,6 +73,7 @@ Use this structure:
 Guidelines:
 - Preserve any existing "Closes #N" or issue references from the current `body` read in Step 2: Step 4 replaces the whole description, and a dropped `Closes #N` leaves the issue open after merge
 - One bullet per logical change — do not list individual files
+- The description becomes the squash commit body, and the `commit-message` check reads it: never start a line with `BREAKING CHANGE` unless the title carries `!`, and never write a skip directive literally (`[skip ci]` and its variants, `[skip release]`), not even to describe one. Say "a skip directive" instead (`RELEASE.md`, "What a commit message may say")
 - Do not invent claims about behaviour you have not observed in this session
 - Keep it concise: a reviewer should understand the PR in under 30 seconds
 - **Write each bullet as a single unbroken line — do not hard-wrap at 80 chars**, as continuation lines render as visible line breaks on GitHub

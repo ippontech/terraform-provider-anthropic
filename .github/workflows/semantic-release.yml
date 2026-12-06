@@ -14,6 +14,11 @@ on:
     - cron: '23 7 * * *'
     - cron: '23 12 * * *'
   workflow_dispatch:
+    inputs:
+      major:
+        description: Cut a major version if the commits since the last tag call for one (RELEASE.md, "Major versions")
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -48,6 +53,11 @@ jobs:
   # commit analyzer, run with the .releaserc configuration by next-release.mjs, so the two cannot
   # drift apart (a `--dry-run` of semantic-release would need the App token: it checks that it may
   # push before any plugin runs).
+  #
+  # A major is never cut unattended: only a manual run started with the `major` input goes on when
+  # the analyzer answers `major`, and any other run fails here, before the live tests and before the
+  # App token exists. The answer comes from commit messages, which are pull request titles and
+  # descriptions: the tag of a major cannot be deleted (tag ruleset), so a maintainer confirms it.
   pending:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -94,6 +104,8 @@ jobs:
         id: check
         env:
           SCHEDULE: ${{ github.event.schedule }}
+          # Empty on a scheduled run.
+          MAJOR_CONFIRMED: ${{ inputs.major }}
         run: |
           set -euo pipefail
           # Two lines on stdout, `last_tag=` and `release_type=`; the analysis log on stderr. Read
@@ -102,6 +114,11 @@ jobs:
           analysis=$(node .github/semantic-release/next-release.mjs)
           last=$(sed -n 's/^last_tag=//p' <<< "${analysis}")
           type=$(sed -n 's/^release_type=//p' <<< "${analysis}")
+          if [ "${type}" = major ] && [ "${MAJOR_CONFIRMED}" != true ]; then
+            echo "::error title=Unconfirmed major release::A commit since ${last:-the first commit} cuts a major version. Nothing is released until a maintainer starts this workflow by hand with the major input ticked, or reverts the commit (RELEASE.md, Major versions)."
+            echo "Release type since ${last:-the first commit}: major, not confirmed. Nothing is released." >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
           release=true
           if [ "${type}" = none ]; then
             release=false
