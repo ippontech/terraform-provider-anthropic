@@ -208,7 +208,14 @@ func walkListedDir(parent *os.Root, root, dir, name string, listed os.FileInfo, 
 // either since the listing is refused here. onDisk is its path, for the
 // message.
 func openListedDir(parent *os.Root, onDisk, name string, listed os.FileInfo) (*os.Root, error) {
-	sub, err := parent.OpenRoot(name)
+	// Root.OpenRoot takes no flags, and opens its last path component without
+	// O_NONBLOCK or O_DIRECTORY: on a directory swapped for a FIFO it would
+	// block forever, with the state lock held. With a trailing "/.", name is
+	// an intermediate component, which a Root opens as a directory only
+	// (O_DIRECTORY): a FIFO fails at once, and the last component opened is
+	// the directory itself. That is how the standard library walks a path,
+	// not a documented promise: the FIFO test fails if it changes.
+	sub, err := parent.OpenRoot(name + "/.")
 	if err != nil {
 		return nil, fmt.Errorf("unable to open %q: %w", onDisk, err)
 	}
