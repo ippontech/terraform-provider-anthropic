@@ -33,7 +33,7 @@ run "federation_rule_plan_validates_schema" {
   }
 
   assert {
-    condition     = anthropic_federation_rule.gha_deploy.match.subject_prefix == "repo:my-org/my-repo:ref:refs/heads/main"
+    condition     = anthropic_federation_rule.gha_deploy.match.subject_prefix == "repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main"
     error_message = "Expected match.subject_prefix to pin the main branch."
   }
 

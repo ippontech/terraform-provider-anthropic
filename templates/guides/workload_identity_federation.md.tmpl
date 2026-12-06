@@ -199,7 +199,7 @@ The consequence for Terraform is a single manual step per organization:
    }
    ```
 
-2. In the Console, go to **Settings → Workload identity → Connect workload** and create one federation rule for your infrastructure workload (for example the GitHub Actions workflow of the repository holding this Terraform configuration). Under **Advanced rule options**, set the OAuth scope to `org:admin` and pick the **existing admin service account** created in step 1 as the target. For a GitHub Actions workload, also make the rule match the `repository_id` and `repository_owner_id` claims of that repository (see the warning below): the subject alone only holds names. The rule is then the only Console-owned object.
+2. In the Console, go to **Settings → Workload identity → Connect workload** and create one federation rule for your infrastructure workload (for example the GitHub Actions workflow of the repository holding this Terraform configuration). Under **Advanced rule options**, set the OAuth scope to `org:admin` and pick the **existing admin service account** created in step 1 as the target. For a GitHub Actions workload, the rule must also match the `repository_id` and `repository_owner_id` claims of that repository (see the second warning below). If the wizard does not offer claim matches, add them by editing the rule in the Console right after creating it, and do not use the rule before it has them. The rule is then the only Console-owned object.
 3. Bring the rule under Terraform's control. The provider cannot create or change an `org:admin` rule, but it can import and read one, so declare the rule exactly as the Console created it and import it by the `fdrl_...` ID shown in the Console (or listed by `data.anthropic_federation_rules`). The wizard also registered the issuer, which gets the same treatment (an organization holds one issuer per `issuer_url`, so a fresh `resource` for it would fail with a `409`):
 
    ```hcl
@@ -217,11 +217,12 @@ The consequence for Terraform is a single manual step per organization:
      issuer_id   = anthropic_federation_issuer.github_actions.id
 
      match = {
-       # Pinned to one protected branch, see the warning below.
-       subject_prefix = "repo:my-org/infra:ref:refs/heads/main"
-       # The names in `sub` can be registered again by someone else once the
-       # repository or its owner is renamed, transferred or deleted. GitHub's
-       # numeric IDs are never reused: set both in the Console rule too.
+       # Pinned to one protected branch, see the warnings below. GitHub's
+       # immutable subject format: owner ID and repository ID after each "@".
+       subject_prefix = "repo:my-org@12345678/infra@123456789:ref:refs/heads/main"
+       # Names can be registered again by someone else once the repository
+       # or its owner is renamed, transferred or deleted; GitHub's numeric
+       # IDs are not reused. Set both in the Console rule too.
        claims = {
          repository_id       = "123456789"
          repository_owner_id = "12345678"
@@ -253,11 +254,11 @@ The consequence for Terraform is a single manual step per organization:
 
 4. Everything else, including every workspace-scoped rule, can now be created from Terraform, either by a human running `terraform apply` with the token from section 1, or by that bootstrapped workload through the provider's `federation` block ([Letting the provider mint the token in CI](#letting-the-provider-mint-the-token-in-ci)).
 
-~> **Warning**: Match the bootstrap rule to one exact workload identity, never a broad pattern. `subject_prefix` is an exact match unless the value ends in `*`. For GitHub Actions, pin it to a protected branch such as `repo:my-org/my-repo:ref:refs/heads/main`. A trailing wildcard such as `repo:my-org/my-repo:*` also matches `pull_request` runs, including runs from forks, so anyone able to open a pull request could mint an `org:admin` token.
+~> **Warning**: Match the bootstrap rule to one exact workload identity, never a broad pattern. `subject_prefix` is an exact match unless the value ends in `*`. For GitHub Actions, pin it to a protected branch such as `repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main`. A trailing wildcard such as `repo:my-org@12345678/my-repo@123456789:*` also matches `pull_request` runs, including runs from forks, so anyone able to open a pull request could mint an `org:admin` token.
 
-~> **Warning**: A GitHub `sub` holds names only, and so do the `repository` and `repository_owner` claims. Once a repository or its owner is renamed, transferred or deleted, GitHub lets someone else register the old `owner/repo` name, and a workflow there gets a token with the same `sub` and the same `repository_owner`. Bind every GitHub Actions rule to the repository's and the owner's numeric IDs as well, which GitHub never reassigns: `claims = { repository_id = "...", repository_owner_id = "..." }`. Both claims are strings in the token, so quote the numbers. `gh api repos/my-org/my-repo --jq '.id, .owner.id'` prints them, in that order. [Section 6](#6-operational-notes) says what to do with a rule when its repository moves.
+~> **Warning**: Bind every GitHub Actions rule to the numeric IDs of the repository and of its owner, never to their names alone. GitHub has two `sub` formats (see [Immutable subject claims](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)). On github.com, a repository created, renamed or transferred after July 15, 2026, or opted in from its OIDC settings, gets `repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main`, with the owner ID and the repository ID after each `@`. An older repository that has not opted in, and every repository on GitHub Enterprise Server, keeps `repo:my-org/my-repo:ref:refs/heads/main`, which holds names only, like the `repository` and `repository_owner` claims. Once a repository or its owner is renamed, transferred or deleted, the old `owner/repo` name can be taken again, by whoever may create repositories under that owner, or by anyone once the owner name itself is free, and a rule that matches names only would then accept the new holder's workflows. So every GitHub rule in this guide also matches `claims = { repository_id = "...", repository_owner_id = "..." }`, whichever format its subject has: keep those claims, and opt an older repository in to the immutable format when you can. Both claims are strings in the token, so quote the numbers. The examples use the immutable format; for a repository still on the name format, write `subject_prefix` without the `@<id>` parts and keep the claims. `gh api repos/my-org/my-repo --jq '.id, .owner.id'` prints the repository ID, then the owner ID: record them while the repository is where you expect it, since the command follows renames and answers for whoever holds the name today. [Section 6](#6-operational-notes) says what to do with a rule when its repository moves.
 
-That pin has a cost: the WIF endpoints have no read-only scope, so a `terraform plan` needs `org:admin` exactly like the apply, and a rule pinned to `refs/heads/main` means no plan of the WIF configuration in pull-request pipelines. If plans on pull requests matter, the bounded alternative on GitHub is a prefix that still excludes `pull_request` subjects (their `sub` is `repo:my-org/my-repo:pull_request`, with no `ref:` segment): `subject_prefix = "repo:my-org/my-repo:ref:refs/heads/*"` together with `claims = { repository_id = "123456789", repository_owner_id = "12345678" }` matches any branch of that one repository, so anyone who can push a branch to it, but never a fork nor another repository that later takes over the name. On GitLab the `project_path:` segment of `sub` already scopes a `ref:*` wildcard to the project, since forks carry another path.
+That pin has a cost: the WIF endpoints have no read-only scope, so a `terraform plan` needs `org:admin` exactly like the apply, and a rule pinned to `refs/heads/main` means no plan of the WIF configuration in pull-request pipelines. If plans on pull requests matter, the bounded alternative on GitHub is a prefix that still excludes `pull_request` subjects (their `sub` ends in `:pull_request`, with no `ref:` segment): `subject_prefix = "repo:my-org@12345678/my-repo@123456789:ref:refs/heads/*"` together with `claims = { repository_id = "123456789", repository_owner_id = "12345678" }` matches any branch of that one repository, so anyone who can push a branch to it, but never a fork nor another repository that later takes over the name. On GitLab the `project_path:` segment of `sub` already scopes a `ref:*` wildcard to the project, since forks carry another path.
 
 One consequence to plan for: an OAuth caller cannot update an issuer that backs a rule with a scope other than `workspace:developer` or `workspace:inference`, and an organization can hold only **one issuer per `issuer_url`**. With GitHub Actions there is a single issuer URL, so the bootstrap rule and every workspace-scoped rule necessarily share the same `github-actions` issuer, and that issuer becomes read-only for Terraform: `terraform plan` still tracks it (import it, see [section 5](#5-importing-console-created-objects)), but any change to its `jwks`, `max_jwt_lifetime_seconds` or `check_jti` must be made in the Console. Only a bootstrap workload on a different identity provider (with its own issuer URL) avoids this.
 
@@ -328,10 +329,13 @@ resource "anthropic_service_account_workspace" "gha_deploy_production" {
 }
 
 # 4. Bind the issuer to the service account. Only workflow tokens whose `sub`
-#    claim is exactly the main branch of this repository qualify. `sub` holds
-#    names, which someone else can register again after a rename, a transfer
-#    or a deletion, so the claims also pin GitHub's numeric repository and
-#    owner IDs, which are never reused (placeholders here; print yours with
+#    claim is exactly the main branch of this repository qualify. The subject
+#    is in GitHub's immutable format (owner ID and repository ID after each
+#    "@"); a repository still on the name format has
+#    "repo:my-org/my-repo:ref:refs/heads/main" instead. Names can be
+#    registered again by someone else after a rename, a transfer or a
+#    deletion, so in both cases the claims pin the numeric repository and
+#    owner IDs, which are not reused (placeholders here; print yours with
 #    `gh api repos/my-org/my-repo --jq '.id, .owner.id'`).
 resource "anthropic_federation_rule" "gha_deploy" {
   name        = "gha-deploy"
@@ -339,7 +343,7 @@ resource "anthropic_federation_rule" "gha_deploy" {
   issuer_id   = anthropic_federation_issuer.github_actions.id
 
   match = {
-    subject_prefix = "repo:my-org/my-repo:ref:refs/heads/main"
+    subject_prefix = "repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main"
     claims = {
       repository_id       = "123456789"
       repository_owner_id = "12345678"
@@ -516,7 +520,7 @@ import {
 }
 ```
 
-After importing, run `terraform plan` and reconcile until it is empty. The Console rule with `oauth_scope = "org:admin"` from section 2 can be imported and read but any change to it must still be made in the Console, so its configuration has to match what the API returns exactly. Two wizard details cost a plan/reconcile round otherwise: the wizard requires a `workspace_id` even for an `org:admin` rule (ignored at exchange time but returned by the API), so set the same `workspace_id` in the resource; and it leaves `match.audience` unset, so do not set `audience` in the config even though the identity token carries `aud: https://api.anthropic.com`.
+After importing, run `terraform plan` and reconcile until it is empty. The Console rule with `oauth_scope = "org:admin"` from section 2 can be imported and read but any change to it must still be made in the Console, so its configuration has to match what the API returns exactly. Two wizard details cost a plan/reconcile round otherwise: the wizard requires a `workspace_id` even for an `org:admin` rule (ignored at exchange time but returned by the API), so set the same `workspace_id` in the resource; and it leaves `match.audience` unset, so do not set `audience` in the config even though the identity token carries `aud: https://api.anthropic.com`. The GitHub ID claims are the exception to "make the configuration match": if an imported rule does not match `repository_id` and `repository_owner_id`, do not delete them from the configuration to empty the plan. For a workspace-scoped rule, keep them and apply the in-place update; for the `org:admin` rule, add them in the Console first (section 2).
 
 ## 6. Operational notes
 
@@ -525,7 +529,7 @@ After importing, run `terraform plan` and reconcile until it is empty. The Conso
 - **Names are unique per organization** for each object type, must match `^[a-z0-9-]+$` and be 1 to 255 characters. A duplicate returns `409`. **`issuer_url` is unique too**: the API rejects a second issuer for a URL the organization already trusts, so one issuer per identity provider, shared by all the rules that trust it (including the Console-created bootstrap rule, see section 2). A service account's `name` is immutable and forces replacement; an issuer's and a rule's can be renamed in place.
 - **Scopes an OAuth caller may grant.** `workspace:developer` and `workspace:inference` only. `org:admin` and `workspace:manage_tunnels` rules are Console-only, and an issuer backing one of them cannot be updated by the provider either. A rule granting `org:admin` must also target a service account whose `organization_role` is `admin`.
 - **Never use a wildcard subject for a privileged rule.** See the warning in section 2; for workspace-scoped rules, prefer an exact `subject_prefix` plus `claims` matches (`repository_id`, `repository_owner_id`, `ref`) over a trailing `*`; if the trailing `*` is unavoidable, pin `ref` in `claims` so pull-request runs from forks never match.
-- **Bind GitHub Actions rules to IDs, and revisit them when the repository moves.** Every GitHub rule matches `repository_id` and `repository_owner_id` in `claims` beside its `subject_prefix` (see the second warning in section 2): the names in `sub`, `repository` and `repository_owner` can be registered again by someone else, the IDs cannot. A rule written that way stops matching, rather than matching someone else, when the repository changes. After a rename of the repository or of its owner, the IDs are unchanged and only `sub` differs: update `subject_prefix`. After a transfer to another owner, `repository_owner_id` changes too: update both if the new owner is still trusted, otherwise destroy the rule. After a deletion, destroy the rule; a repository created again under the same name has a new `repository_id` and needs a new rule. Destroy or fix the rule as part of the move, not after it: a rule without the ID claims keeps minting tokens for whoever holds the old name.
+- **Bind GitHub Actions rules to IDs, and revisit them when the repository moves.** Every GitHub rule matches `repository_id` and `repository_owner_id` in `claims` beside its `subject_prefix` (see the second warning in section 2): names can be registered again by someone else, the IDs cannot. A rule written that way stops matching, rather than matching someone else, when the repository changes. After a rename or a transfer on github.com, the repository's `sub` moves to the immutable format with its new names, so rewrite `subject_prefix` in full (`repo:<owner>@<owner id>/<repo>@<repo id>:...`); `repository_id` is unchanged, and a transfer to another owner changes `repository_owner_id`, so update that claim too if the new owner is still trusted, otherwise destroy the rule. After a deletion, destroy the rule; a repository created again under the same name has a new `repository_id` and needs a new rule. Do it as part of the move, not after it: a rule without the ID claims and with a name-only subject keeps minting tokens for whoever holds the old name. The `org:admin` bootstrap rule cannot be changed by the provider: change or archive it in the Console, then update its declaration.
 - **Token lifetimes.** `max_jwt_lifetime_seconds` on the issuer bounds the identity token you accept; `token_lifetime_seconds` on the rule bounds the access token you mint, itself capped at twice the identity token's remaining validity. Keep both short for CI, but keep `token_lifetime_seconds` well above 120: the SDK refreshes within the last 120 seconds of a token's life, so a shorter one refreshes, and fetches an identity token, on nearly every request.
 - **An `auth_token` expires and is never refreshed**, so a plan or apply that runs for a long time may need a fresh export in between: mint it as late as possible and avoid combining WIF changes with slow resources in the same run. The `federation` block has no such limit, since the provider exchanges again before the token expires (see "Letting the provider mint the token in CI" in section 1).
 
