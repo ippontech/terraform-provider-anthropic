@@ -18,22 +18,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if jq -e '.stop_hook_active == true' >/dev/null 2>&1; then exit 0; fi; branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); if [ -z \"$branch\" ] || [ \"$branch\" = \"main\" ] || [ \"$branch\" = \"HEAD\" ]; then exit 0; fi; sentinel=\"/tmp/claude-pr-desc-done-$(echo \"$branch\" | tr '/' '-')\"; if [ -f \"$sentinel\" ] && [ $(( $(date +%s) - $(stat -c %Y \"$sentinel\") )) -lt 300 ]; then exit 0; fi; remote=$(git config \"branch.$branch.remote\" || echo origin); owner=$(git remote get-url \"$remote\" 2>/dev/null | sed -E 's#(\\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\\1#'); head=$(printf %s \"$owner:$branch\" | jq -sRr @uri); if gh api \"repos/{owner}/{repo}/pulls?head=$head&state=open\" --jq 'length > 0' 2>/dev/null | grep -qx true; then jq -n --arg b \"$branch\" '{\"decision\":\"block\",\"reason\":(\"Open PR on branch \" + $b + \" — please invoke /update-pr-description to update the PR description.\")}'; fi",
+            "command": "if jq -e '.stop_hook_active == true' >/dev/null 2>&1; then exit 0; fi; branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); if [ -z \"$branch\" ] || [ \"$branch\" = \"main\" ] || [ \"$branch\" = \"HEAD\" ]; then exit 0; fi; key=$(git rev-parse HEAD 2>/dev/null); marker=\"/tmp/claude-pr-desc-reminded-$(echo \"$branch\" | tr '/' '-')\"; if [ \"$(cat \"$marker\" 2>/dev/null)\" = \"$key\" ]; then exit 0; fi; remote=$(git config \"branch.$branch.remote\" || echo origin); owner=$(git remote get-url \"$remote\" 2>/dev/null | sed -E 's#(\\.git)?/?$##; s#.*[:/]([^/]+)/[^/]+$#\\1#'); head=$(printf %s \"$owner:$branch\" | jq -sRr @uri); open=$(gh api \"repos/{owner}/{repo}/pulls?head=$head&state=open\" --jq 'length > 0' 2>/dev/null) || exit 0; printf %s \"$key\" > \"$marker\"; if [ \"$open\" = \"true\" ]; then jq -n --arg b \"$branch\" '{\"decision\":\"block\",\"reason\":(\"Open PR on branch \" + $b + \" has a new commit — invoke /update-pr-description if the PR description no longer matches. This reminder fires once per commit.\")}'; fi",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); if [ -z \"$branch\" ] || [ \"$branch\" = \"main\" ] || [ \"$branch\" = \"HEAD\" ]; then exit 0; fi; sentinel=\"/tmp/claude-knowledge-done-$(echo \"$branch\" | tr '/' '-')\"; if [ -f \"$sentinel\" ] && [ $(( $(date +%s) - $(stat -c %Y \"$sentinel\") )) -lt 300 ]; then exit 0; fi; if git diff --name-only origin/main..HEAD 2>/dev/null | grep -qE \"\\.(go|tf)$\"; then jq -n '{\"decision\":\"block\",\"reason\":\"Code changes on this branch — invoke /update-project-knowledge to sync CLAUDE.md and memories.\"}'; fi",
+            "command": "branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); if [ -z \"$branch\" ] || [ \"$branch\" = \"main\" ] || [ \"$branch\" = \"HEAD\" ]; then exit 0; fi; diff=$(git diff origin/main...HEAD -- '*.go' '*.tf' 2>/dev/null); if [ -z \"$diff\" ]; then exit 0; fi; key=$(printf %s \"$diff\" | sha1sum | cut -d' ' -f1); marker=\"/tmp/claude-knowledge-reminded-$(echo \"$branch\" | tr '/' '-')\"; if [ \"$(cat \"$marker\" 2>/dev/null)\" = \"$key\" ]; then exit 0; fi; printf %s \"$key\" > \"$marker\"; jq -n '{\"decision\":\"block\",\"reason\":\"The Go or Terraform code of this branch changed — invoke /update-project-knowledge to sync CLAUDE.md and memories. This reminder fires once per change.\"}'",
             "timeout": 15
           }
         ]
       }
-    ]
-  },
-  "permissions": {
-    "allow": [
-      "Bash(touch /tmp/claude-pr-desc-done-*)",
-      "Bash(touch /tmp/claude-knowledge-done-*)"
     ]
   },
   "enabledPlugins": {
