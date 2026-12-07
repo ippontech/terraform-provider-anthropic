@@ -2,9 +2,10 @@
 // tag, for the `pending` job of semantic-release.yml: `last_tag=<tag or empty>` and
 // `release_type=<major|minor|patch|none>` on stdout, one per line; the analysis log goes to stderr.
 //
-// It runs the same @semantic-release/commit-analyzer plugin, with the configuration .releaserc gives
-// it, as the release itself: the two cannot disagree on a commit (a revert, a `BREAKING-CHANGE:`
-// footer, a rule added to .releaserc). `semantic-release --dry-run` would answer the same question,
+// It runs the same plugin as the release itself, reviewed-commits.mjs (@semantic-release/commit-analyzer
+// on messages whose breaking-change notes count only under a `!` title), with the configuration
+// .releaserc gives it: the two cannot disagree on a commit (a revert, a `BREAKING-CHANGE:` footer, a
+// rule added to .releaserc). `semantic-release --dry-run` would answer the same question,
 // but it first checks that it may push to the repository (lib/git.js, verifyAuth), before any
 // plugin runs, so it needs the App token, which only the release job holds.
 //
@@ -14,9 +15,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { format } from "node:util";
-import { analyzeCommits } from "@semantic-release/commit-analyzer";
+import { analyzeCommits } from "./reviewed-commits.mjs";
 
-const ANALYZER = "@semantic-release/commit-analyzer";
+const ANALYZER = "./.github/semantic-release/reviewed-commits.mjs";
 const RECORD = "\u001e";
 const FIELD = "\u001f";
 
@@ -24,12 +25,15 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-// The commit-analyzer entry of .releaserc (JSON here), or an empty configuration when the file lists
-// the plugin without options or leaves it out: semantic-release then runs it with its defaults.
+// The reviewed-commits entry of .releaserc (JSON here). A .releaserc without it would release with
+// another analyzer than the one this script runs, so that is an error, not a default.
 function releaseConfig() {
   const { plugins = [], tagFormat = "v${version}" } = JSON.parse(readFileSync(".releaserc", "utf8"));
   const entry = plugins.map((plugin) => (Array.isArray(plugin) ? plugin : [plugin, {}])).find(([name]) => name === ANALYZER);
-  return { tagFormat, pluginConfig: (entry && entry[1]) || {} };
+  if (!entry) {
+    throw new Error(`.releaserc does not list ${ANALYZER}`);
+  }
+  return { tagFormat, pluginConfig: entry[1] || {} };
 }
 
 // The highest release tag merged into HEAD, as semantic-release picks the last release of a
