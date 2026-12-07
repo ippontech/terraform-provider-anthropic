@@ -177,24 +177,72 @@ func TestCheckedSpan(t *testing.T) {
 	abs := func(parts ...string) string {
 		return string(filepath.Separator) + filepath.Join(parts...)
 	}
+	root := string(filepath.Separator)
 	for _, tc := range []struct {
-		name, cwd, root string
-		anchor          string
-		below           []string
+		name              string
+		logical, resolved string
+		root              string
+		anchor            string
+		below             []string
 	}{
-		{"under the working directory", abs("w", "proj"), filepath.Join("modules", "x", "skill"), abs("w", "proj"), []string{"modules", "x", "skill"}},
-		{"absolute, under the working directory", abs("w", "proj"), abs("w", "proj", "skill"), abs("w", "proj"), []string{"skill"}},
-		{"beside the working directory", abs("w", "proj", "env"), filepath.Join("..", "vendor", "repo", "skills", "x"), abs("w", "proj"), []string{"vendor", "repo", "skills", "x"}},
-		{"the working directory", abs("w", "proj"), ".", abs("w", "proj"), nil},
-		{"a parent of the working directory", abs("w", "proj"), "..", abs("w"), nil},
-		{"nothing shared but the root", abs("home", "u", "proj"), abs("tmp", "skills", "x"), abs("tmp", "skills"), []string{"x"}},
-		{"unknown working directory", "", filepath.Join("vendor", "x"), "vendor", []string{"x"}},
-		{"unknown working directory, bare", "", ".", ".", nil},
+		{"under the working directory", abs("w", "proj"), abs("w", "proj"), filepath.Join("modules", "x", "skill"), abs("w", "proj"), []string{"modules", "x", "skill"}},
+		{"absolute, under the working directory", abs("w", "proj"), abs("w", "proj"), abs("w", "proj", "skill"), abs("w", "proj"), []string{"skill"}},
+		{"beside the working directory", abs("w", "proj", "env"), abs("w", "proj", "env"), filepath.Join("..", "vendor", "repo", "skills", "x"), abs("w", "proj"), []string{"vendor", "repo", "skills", "x"}},
+		{"the working directory", abs("w", "proj"), abs("w", "proj"), ".", abs("w", "proj"), nil},
+		{"a parent of the working directory", abs("w", "proj"), abs("w", "proj"), "..", abs("w"), nil},
+		{"nothing shared but the root", abs("home", "u", "proj"), abs("home", "u", "proj"), abs("tmp", "skills", "x"), abs("tmp", "skills"), []string{"x"}},
+		{"unknown working directory", "", "", filepath.Join("vendor", "x"), "vendor", []string{"x"}},
+		{"unknown working directory, bare", "", "", ".", ".", nil},
+		// /home/u/proj is the operator's link to /home/u/work/proj.
+		{"absolute, logical spelling of a linked working directory", abs("home", "u", "proj"), abs("home", "u", "work", "proj"), abs("home", "u", "proj", "skills", "x"), abs("home", "u", "proj"), []string{"skills", "x"}},
+		{"absolute, resolved spelling of a linked working directory", abs("home", "u", "proj"), abs("home", "u", "work", "proj"), abs("home", "u", "work", "proj", "skills", "x"), abs("home", "u", "work", "proj"), []string{"skills", "x"}},
+		{"relative, linked working directory", abs("home", "u", "proj"), abs("home", "u", "work", "proj"), filepath.Join("skills", "x"), abs("home", "u", "work", "proj"), []string{"skills", "x"}},
+		// /proj links to /data/proj: the logical spelling shares only the
+		// root with the bundle, the resolved one still anchors it.
+		{"absolute, one spelling shares only the root", abs("proj"), abs("data", "proj"), abs("data", "proj", "vendor", "x"), abs("data", "proj"), []string{"vendor", "x"}},
+		{"resolved working directory unknown, absolute", abs("w", "proj"), "", abs("w", "proj", "skill"), abs("w", "proj"), []string{"skill"}},
+		{"resolved working directory unknown, relative", abs("w", "proj"), "", filepath.Join("vendor", "x"), "vendor", []string{"x"}},
+		{"working directory at the root, relative", root, root, filepath.Join("vendor", "repo", "skills", "ssh"), root, []string{"vendor", "repo", "skills", "ssh"}},
+		{"working directory at the root, absolute", root, root, abs("vendor", "repo", "skills", "ssh"), root, []string{"vendor", "repo", "skills", "ssh"}},
 	} {
-		anchor, below := checkedSpan(tc.cwd, tc.root)
+		anchor, below := checkedSpan(tc.logical, tc.resolved, tc.root)
 		if anchor != tc.anchor || strings.Join(below, "|") != strings.Join(tc.below, "|") {
-			t.Errorf("%s: checkedSpan(%q, %q) = %q, %q, want %q, %q", tc.name, tc.cwd, tc.root, anchor, below, tc.anchor, tc.below)
+			t.Errorf("%s: checkedSpan(%q, %q, %q) = %q, %q, want %q, %q", tc.name, tc.logical, tc.resolved, tc.root, anchor, below, tc.anchor, tc.below)
 		}
+	}
+}
+
+// A project directory that is itself reached through the operator's link
+// (~/proj -> ~/work/proj) gives absolute paths in the link's spelling, through
+// abspath(path.module) or path.cwd: that link leads to the working directory,
+// so the bundle uploads, while a link planted below it is still refused.
+func TestMultipartUpload_AcceptsAbsolutePathsThroughALinkedWorkingDirectory(t *testing.T) {
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	writeFile(t, outer, "work/proj/skills/x/SKILL.md", "content")
+	writeFile(t, outer, "elsewhere/ssh/SKILL.md", "s")
+	symlink(t, filepath.Join(outer, "work", "proj"), filepath.Join(outer, "proj"))
+	symlink(t, filepath.Join(outer, "elsewhere"), filepath.Join(outer, "work", "proj", "vendor"))
+	// t.Chdir sets PWD, so os.Getwd reports the link's spelling, as it does
+	// for Terraform started from a shell in that directory.
+	t.Chdir(filepath.Join(outer, "proj"))
+
+	root := filepath.Join(outer, "proj", "skills", "x")
+	got, err := MultipartUpload(context.Background(), []string{filepath.Join(root, "SKILL.md")}, root, "myskill",
+		func(files []io.Reader) (string, error) {
+			b, err := io.ReadAll(files[0])
+			return string(b), err
+		})
+	if err != nil || got != "content" {
+		t.Errorf("upload through the linked working directory = %q, %v, want content", got, err)
+	}
+
+	root = filepath.Join(outer, "proj", "vendor", "ssh")
+	err = uploadRefused(t, []string{filepath.Join(root, "SKILL.md")}, root)
+	if !strings.Contains(err.Error(), "symbolic link") || !strings.Contains(err.Error(), "vendor") {
+		t.Errorf("error = %v, want it to name the planted link", err)
 	}
 }
 

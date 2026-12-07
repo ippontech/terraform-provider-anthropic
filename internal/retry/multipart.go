@@ -172,7 +172,8 @@ func openFiles(filePaths []string, bundleRoot, dirName string) ([]io.Reader, []*
 // swapped for a link while it runs cannot lead outside it, and the directory
 // that is opened must be the one the walk saw.
 func openBundleRoot(bundleRoot string) (*os.Root, error) {
-	anchor, below := checkedSpan(workingDirectory(), bundleRoot)
+	logicalCwd, resolvedCwd := workingDirectories()
+	anchor, below := checkedSpan(logicalCwd, resolvedCwd, bundleRoot)
 	if len(below) == 0 {
 		root, err := os.OpenRoot(anchor)
 		if err != nil {
@@ -217,53 +218,87 @@ func openBundleRoot(bundleRoot string) (*os.Root, error) {
 	return root, nil
 }
 
-// workingDirectory returns the working directory with its links resolved, or
-// "" when it cannot be read. The resolved form is the one the kernel applies
-// a relative path to.
-func workingDirectory() string {
-	cwd, err := os.Getwd()
+// workingDirectories returns the working directory as the process names it
+// (logical: $PWD when it is valid, so it may go through the operator's own
+// links) and with its links resolved (resolved: the form the kernel applies a
+// relative path to). Either is "" when it cannot be read.
+func workingDirectories() (logical, resolved string) {
+	logical, err := os.Getwd()
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	resolved, err := filepath.EvalSymlinks(cwd)
+	resolved, err = filepath.EvalSymlinks(logical)
 	if err != nil {
-		return ""
+		return logical, ""
 	}
-	return resolved
+	return logical, resolved
 }
 
 // checkedSpan returns the directory the link check of a bundle directory
 // starts from (anchor) and the directories to check below it, the last one
 // being the bundle directory.
 //
-// The anchor is the deepest directory bundleRoot shares with cwd: everything
-// below it is checked, whether the bundle sits under the working directory
-// (modules/x/skill) or beside it (../vendor/repo/skills/x). Directories above
-// the anchor also lead to the working directory, so they are the operator's
-// own layout (a symlinked home, /tmp on macOS) and may be links. When the two
-// share nothing but the volume root, or cwd is unknown, only the bundle
-// directory itself is checked: its parents are then outside anything the
-// provider can relate to the configuration. A bundle that is the working
-// directory, or one of its parents, has nothing to check.
-func checkedSpan(cwd, bundleRoot string) (anchor string, below []string) {
-	target := bundleRoot
-	if !filepath.IsAbs(target) {
-		if cwd == "" {
-			return bundleDirectoryOnly(filepath.Clean(target))
+// The anchor is the deepest directory bundleRoot shares with the working
+// directory: everything below it is checked, whether the bundle sits under
+// the working directory (modules/x/skill) or beside it
+// (../vendor/repo/skills/x). Directories above the anchor also lead to the
+// working directory, so they are the operator's own layout (a symlinked home,
+// /tmp on macOS) and may be links. A bundle that is the working directory, or
+// one of its parents, has nothing to check.
+//
+// A relative bundleRoot is applied to resolvedCwd, as the kernel does. An
+// absolute one keeps the spelling the configuration gave it, which is the
+// logical one when it comes from abspath(path.module) or path.cwd in a
+// project directory reached through a link: it is compared with both
+// spellings of the working directory, and the one that shares the most with
+// it wins, so that the operator's own link is not taken for a planted one.
+// Both anchors are directories that lead to the working directory.
+//
+// When the bundle shares nothing but the volume root with the working
+// directory, or the working directory is unknown, only the bundle directory
+// itself is checked: its parents are then outside anything the provider can
+// relate to the configuration.
+func checkedSpan(logicalCwd, resolvedCwd, bundleRoot string) (anchor string, below []string) {
+	if !filepath.IsAbs(bundleRoot) {
+		if resolvedCwd == "" {
+			return bundleDirectoryOnly(filepath.Clean(bundleRoot))
 		}
-		target = filepath.Join(cwd, target)
-	}
-	target = filepath.Clean(target)
-	if cwd == "" {
+		target := filepath.Join(resolvedCwd, bundleRoot)
+		if anchor, below, ok := spanFrom(resolvedCwd, target); ok {
+			return anchor, below
+		}
 		return bundleDirectoryOnly(target)
+	}
+
+	target := filepath.Clean(bundleRoot)
+	found := false
+	for _, cwd := range []string{logicalCwd, resolvedCwd} {
+		a, b, ok := spanFrom(cwd, target)
+		if ok && (!found || len(b) < len(below)) {
+			anchor, below, found = a, b, true
+		}
+	}
+	if !found {
+		return bundleDirectoryOnly(target)
+	}
+	return anchor, below
+}
+
+// spanFrom is the span of target, a clean absolute path, seen from cwd: the
+// deepest directory the two share and the directories below it down to
+// target. ok is false when cwd is unknown, on another Windows volume, or
+// shares nothing but the volume root with a target that is not below it.
+func spanFrom(cwd, target string) (anchor string, below []string, ok bool) {
+	if cwd == "" {
+		return "", nil, false
 	}
 	rel, err := filepath.Rel(cwd, target)
 	if err != nil {
 		// Another Windows volume.
-		return bundleDirectoryOnly(target)
+		return "", nil, false
 	}
 	if rel == "." {
-		return target, nil
+		return target, nil, true
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	up := 0
@@ -271,16 +306,19 @@ func checkedSpan(cwd, bundleRoot string) (anchor string, below []string) {
 		up++
 	}
 	if up == len(parts) {
-		return target, nil
+		return target, nil, true
 	}
 	anchor = cwd
 	for range up {
 		anchor = filepath.Dir(anchor)
 	}
-	if filepath.Dir(anchor) == anchor {
-		return bundleDirectoryOnly(target)
+	// A working directory that is the volume root itself (up == 0) still
+	// anchors the bundles below it: only a root reached by walking up means
+	// the two share nothing.
+	if up > 0 && filepath.Dir(anchor) == anchor {
+		return "", nil, false
 	}
-	return anchor, parts[up:]
+	return anchor, parts[up:], true
 }
 
 // bundleDirectoryOnly is the span that checks target and nothing above it.
