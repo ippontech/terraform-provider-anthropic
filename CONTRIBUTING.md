@@ -86,6 +86,19 @@ make lint
 
 The pre-commit configuration runs `golangci-lint fmt` (gofmt, plus imports grouped with this module's packages last) on the Go files with uncommitted changes: the staged ones on commit, and with `pre-commit run -a` the ones you are editing, never a committed file (CI checks the formatting of what your branch changed). It also runs `golangci-lint run` and `go mod tidy -diff`, at the versions pinned in `mise.toml`.
 
+### Complexity
+
+```bash
+make complexity
+```
+
+The cognitive complexity of a function is capped at 20, in the non-test Go files under `internal/` (tests and the test-helper packages are left out: table-driven tests read better long). The `complexity` job compares every function with the merge base of your branch and `origin/main` (`make complexity COMPLEXITY_BASE=upstream/main` when `origin` is your fork):
+
+- a new function, or one that scored 20 or less there, must score 20 or less;
+- a function that already scored more there may change, as long as its score does not rise. When you have to change one, put the new logic in a helper.
+
+Nothing is committed: the functions above 20 are simply those above it on `main`, so once none is left, the cap is absolute. The job summary lists the functions your change concerns, with their scores before and after. Scores are those of gocognit as golangci-lint computes them; `//gocognit:ignore` and `//nolint` do not exempt a function.
+
 ### Run unit tests
 
 ```bash
@@ -113,6 +126,16 @@ make terraform-test
 ```
 
 Requires both `ANTHROPIC_API_KEY` and `ANTHROPIC_ADMIN_API_KEY` to be set (some tests exercise Admin API resources).
+
+Three Terraform checks need no credentials and no network beyond downloading Go modules. They run on every pull request (`.github/workflows/terraform.yml`):
+
+```bash
+make terraform-fmt-check   # terraform fmt -check -diff -recursive
+make terraform-validate    # terraform validate in every example directory, against the provider just built
+make terraform-test-mock   # the native test files that use mock_provider
+```
+
+`make terraform-test-mock` selects every test file containing a `mock_provider` block, so such a file must not need credentials.
 
 ## Pull Request Process
 
@@ -165,9 +188,11 @@ Pull requests are squash-merged: the PR title becomes the subject of the commit 
 
 `build`, `refactor` and `docs` release by choice of this repository (`releaseRules` in `.releaserc`); the others follow the defaults of `@semantic-release/commit-analyzer`. The `chore(release): <version>` commits on `main` are written by semantic-release itself after each release, to update `CHANGELOG.md`: a `chore` commit never triggers a release.
 
-A breaking change, marked by `!` after the type or a `BREAKING CHANGE:` footer, publishes a major version. semantic-release reads such a footer on any line of the description that starts with `BREAKING CHANGE` or `BREAKING-CHANGE`, in any case and after spaces or `*`, so `Breaking change: none` counts too. It also takes a `!` before `: ` that follows any later `)` of the title as the breaking mark, so `chore(ci): refuse feat(api)!: titles` is breaking. The `pr-title` check refuses both on pull requests to `main`, except the `major/<version>` release PR, which is merged with a merge commit: breaking changes go through the staging branch described in [RELEASE.md](RELEASE.md#major-versions). A `deps` scope never cuts a major release, whatever the body says (`RELEASE.md`): give a breaking dependency migration another scope, such as `feat(sdk)!:`.
+A breaking change is marked by `!` after the type, and by nothing else (see the `commit-message` check below). semantic-release also takes a `!` before `: ` that follows any later `)` of the title as that mark, so `chore(ci): refuse feat(api)!: titles` is breaking. The `pr-title` check refuses such a title on pull requests to `main`, except the `major/<version>` release PR, which is merged with a merge commit: breaking changes go through the staging branch described in [RELEASE.md](RELEASE.md#major-versions). A `deps` scope never cuts a major release, whatever the body says (`RELEASE.md`): give a breaking dependency migration another scope, such as `feat(sdk)!:`.
 
 To check your own commit messages locally, `pre-commit install` also installs a `commit-msg` hook ([conventional-pre-commit](https://github.com/compilerla/conventional-pre-commit)) that rejects a message outside these types.
+
+Because the description becomes part of the commit, the `commit-message` check reads it, on every edit and again in the merge queue (`RELEASE.md`, "What a commit message may say"). Only the `!` of the title marks a breaking change: a `BREAKING CHANGE:` line in the description is ignored by the release under a title without it, and the check fails on a description line that opens with those words. It also fails on a skip directive such as `[skip ci]` anywhere in the title or the description, even quoted, and on a `This reverts commit <hash>` trailer under a title that is not a revert. Reword the line to pass.
 
 ## Dependency Updates
 

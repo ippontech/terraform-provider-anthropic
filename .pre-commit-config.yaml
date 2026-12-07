@@ -18,7 +18,7 @@ repos:
         # Same types as the pr-title check (.github/workflows/pr-title.yml).
         args: [feat, fix, perf, revert, docs, style, chore, refactor, test, build, ci]
   - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.109.5
+    rev: v1.109.6
     hooks:
       - id: terraform_fmt
         args:
@@ -39,7 +39,7 @@ repos:
         pass_filenames: false
         always_run: true
   - repo: https://github.com/semgrep/semgrep
-    rev: v1.185.0
+    rev: v1.188.0
     hooks:
       - id: semgrep
         args:

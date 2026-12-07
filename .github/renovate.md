@@ -127,8 +127,12 @@ comes in the same reviewed PR for all three files.
 tflint in `security.yml`): `hashicorp/setup-terraform` takes no digest, and a version pin alone would run
 whatever bytes the release host serves for that version next to the keys. The hash is committed, not read
 from the release's `SHA256SUMS`, which comes from the same host. The `custom.regex` manager tracks
-`TERRAFORM_VERSION` as the `hashicorp/terraform` dependency and the same rule puts its updates in the
-reviewed group, but it cannot bump the hash. `testacc.yml` does not run on pull requests, so the
+`TERRAFORM_VERSION` as the `hashicorp/terraform` dependency, but it cannot bump the hash. A later rule
+moves it, with the `terraform` line of `mise.toml` (the version `terraform.yml` installs on every pull
+request), into a `Terraform CLI` group of its own, reviewed and never automerged: in separate groups the
+two pins drifted (`mise.toml` automerged to 1.17.2 while `testacc.yml` waited at 1.17.1 for its hash), and
+the red hash check must not hold back the other release tooling updates.
+`testacc.yml` does not run on pull requests, so the
 `terraform-digest` job of `security.yml` checks the pins there: it fails unless both jobs carry the same
 version and hash and the downloaded archive matches, so a bump without its hash turns that check red
 instead of failing the install step on the next push to `main` (and blocking the next release, which
@@ -228,16 +232,19 @@ line written upstream could reach the release decision, the release notes and `C
 Two settings keep it out:
 
 - `.releaserc` gives the `deps` scope its own rules: a `chore(deps)` commit cuts no release and a
-  `fix(deps)` commit a patch, whatever its body says. Without them, the analyzer's default rule
-  (a breaking note cuts a major) applies to any commit type. The `---` line Renovate puts before its
+  `fix(deps)` commit a patch, whatever its body says. The `---` line Renovate puts before its
   release notes already hides them from the commit parser, but a line of two dashes in the upstream
-  text ends that and lets the next `BREAKING CHANGE:` line through.
+  text ends that and lets the next `BREAKING CHANGE:` line through. Since then, the release tooling
+  ignores such a line in any commit whose title has no `!`, whatever its type and scope
+  (`RELEASE.md`, "What a commit message may say"); the `deps` rules stay as a second barrier.
 - The automerge rule sets `fetchChangeLogs` to `off`, so an automerged PR, which no maintainer reads,
   carries no upstream text. The rules that hold an update for review set it back to `pr`, and so does
   `vulnerabilityAlerts`: the maintainer reads the notes before merging. The merge queue builds the
   commit body from the PR description, with no step to edit it, so before queueing a reviewed
   dependency PR, delete from its description any upstream text that should not reach the release
-  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line. A held group shows the notes of the
+  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line: the `commit-message` check fails on a
+  line that opens with it (not on a `BREAKING CHANGES` heading), and on a skip directive quoted from upstream. If Renovate
+  rewrites the description afterwards, the check fails again: edit it again before queueing. A held group shows the notes of the
   updates that hold it; the others in the group (an automerged member of `CI tool versions` held
   by tflint, say) keep them off.
 

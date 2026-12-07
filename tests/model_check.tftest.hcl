@@ -21,7 +21,7 @@ run "model_check_passes_on_active_model" {
   override_data {
     target = data.anthropic_model.example
     values = {
-      id              = "claude-sonnet-4-5-20250929"
+      id              = "claude-sonnet-5-5"
       lifecycle_stage = "active"
     }
   }
@@ -37,7 +37,7 @@ run "model_check_fails_on_deprecated_model" {
   override_data {
     target = data.anthropic_model.example
     values = {
-      id              = "claude-sonnet-4-5-20250929"
+      id              = "claude-sonnet-5-5"
       lifecycle_stage = "deprecated"
       retires_at      = "2027-02-01T00:00:00Z"
     }

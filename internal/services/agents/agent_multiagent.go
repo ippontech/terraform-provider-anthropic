@@ -147,8 +147,8 @@ func multiagentMemberSchema(name, description string) schema.SingleNestedAttribu
 							Computed: true,
 							MarkdownDescription: "Pinned version of the referenced agent (`agent` entries only). " +
 								"The API pins the latest version when omitted and echoes it back. Left unset, Terraform keeps the version " +
-								"the API holds, including one changed outside Terraform, without showing a change, and sends it back on " +
-								"later updates: set it to have Terraform enforce the version.",
+								"its own writes pinned: a version changed outside Terraform shows as a change, with a warning, and the " +
+								"next apply sets the pinned version again. Set it to choose the version.",
 						},
 					},
 				},
