@@ -171,10 +171,25 @@
       "allowedVersions": "<9.0.0"
     },
     {
-      "description": "Temporary, added 2026-12-07: no HashiCorp update is automerged, whatever its manager or update type (the hashicorp/setup-terraform action, the github.com/hashicorp modules of tools/go.mod; the root go.mod and the Terraform CLI were already reviewed). Security researchers reported on 2026-12-07 that secrets were taken from the CI of hashicorp repositories on 2026-12-05, release signing keys and GitHub tokens apparently among them, and HashiCorp has confirmed neither the scope nor a rotation: until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a release is legitimate, and the three-day minimumReleaseAge is no review. A maintainer checks each one against HashiCorp's changelog and announcements before merging. A group holding such an update waits with it. Last rule, so that no later rule turns automerge back on. Remove it once HashiCorp has confirmed the rotation (.github/renovate.md, section \"Temporary holds\").",
+      "description": "Temporary, added 2026-12-07: no HashiCorp update is automerged, whatever its manager or update type (the hashicorp/setup-terraform action, the github.com/hashicorp modules of tools/go.mod; the root go.mod and the Terraform CLI were already reviewed). Security researchers reported on 2026-12-07 that secrets were taken from the CI of hashicorp repositories on 2026-12-05, release signing keys and GitHub tokens apparently among them, and HashiCorp has confirmed neither the scope nor a rotation: until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a release is legitimate, and the three-day minimumReleaseAge is no review. A maintainer checks each one against HashiCorp's changelog and announcements before merging. After every other rule, so that none turns automerge back on. Remove it, and the two rules below, once HashiCorp has confirmed the rotation (.github/renovate.md, section \"Temporary holds\").",
       "matchDepNames": ["/^(github\\.com/)?hashicorp//"],
       "automerge": false,
       "fetchChangeLogs": "pr"
+    },
+    {
+      "description": "Temporary, with the rule above: the held hashicorp/setup-terraform action leaves the GitHub Actions group for a group of its own. Renovate automerges a grouped branch only when every update in it is automerged, so left there it would make every other action update wait for a maintainer. By manager, so that hashicorp/terraform (custom.regex, testacc.yml) stays in the Terraform CLI group, where it must move with the mise pin.",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["/^hashicorp//"],
+      "groupName": "HashiCorp (held)",
+      "groupSlug": "hashicorp-held"
+    },
+    {
+      "description": "Temporary, with the two rules above: the held github.com/hashicorp modules of tools/go.mod leave the automerged Go tools module group for the same group as the action, for the same reason. tools/go.mod only: in the root go.mod, where nothing is automerged, they stay in the Go dependencies PR.",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["tools/go.mod"],
+      "matchDepNames": ["/^github\\.com/hashicorp//"],
+      "groupName": "HashiCorp (held)",
+      "groupSlug": "hashicorp-held"
     }
   ]
 }

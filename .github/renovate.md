@@ -226,11 +226,18 @@ Remove the rule as part of #192, in `major/2.0.0` — never on its own.
 
 ## Temporary holds
 
-Since 2026-12-07 the last rule of `packageRules` turns automerge off for every HashiCorp dependency
+Since 2026-12-07 a rule placed after every other one turns automerge off for every HashiCorp dependency
 (`matchDepNames` on `hashicorp/...` and `github.com/hashicorp/...`). In practice it adds two cases to the
 ones already reviewed (root `go.mod`, Terraform CLI): the `hashicorp/setup-terraform` action of
-`terraform.yml` and `provider.yml`, and the HashiCorp modules of `tools/go.mod`. A group that holds one
-of these updates (`GitHub Actions`, `Go tools module`) waits for a maintainer with it.
+`terraform.yml` and `provider.yml`, and the HashiCorp modules of `tools/go.mod`. The two rules after it
+move those into a group of their own, `HashiCorp (held)`, so that the other updates of the
+`GitHub Actions` and `Go tools module` groups keep automerging: Renovate automerges a grouped branch only
+when every update in it is automerged.
+
+The rule holds Renovate's pull requests, not what a job downloads at run time. That is why the
+`generate` job of `provider.yml` passes the Terraform version of `mise.toml` to `setup-terraform`, as
+`terraform.yml` does: without `terraform_version` the action installs the latest release on every pull
+request, whoever published it.
 
 Why: on 2026-12-07 Aikido and SafeDep reported that two HashiCorp bot accounts had pushed
 secret-stealing workflows to twelve `hashicorp` repositories on 2026-12-05, and that release signing
@@ -246,7 +253,7 @@ that date when there is one: for v1.17.3 (published 2026-12-02), `devonfw/ide-ur
 `cashapp/hermit-packages`, `theohbrothers/docker-terraform` and `VJftw/bazel-rules` committed the hash
 pinned in `testacc.yml` on 2026-12-02 and 2026-12-03.
 
-Remove the rule, and this section, once HashiCorp has confirmed that the credentials are rotated.
+Remove the three rules, and this section, once HashiCorp has confirmed that the credentials are rotated.
 
 ## Release notes
 
