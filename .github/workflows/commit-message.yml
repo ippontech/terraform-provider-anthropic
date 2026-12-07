@@ -1,0 +1,45 @@
+name: Commit message
+
+# The merge queue squashes a pull request into a commit whose message is the title and the
+# description, with no step to edit them, and both GitHub and semantic-release act on that text:
+# a breaking-change note chooses the version, a skip directive drops the workflows of the push or
+# the commit from the release (RELEASE.md, "What a commit message may say"). A reviewer approves
+# the title and the diff, and the description can change afterwards without a new review, so this
+# check reads it for them: on every edit of the title or the description (`edited`), and again in
+# the merge queue, on the commits about to be pushed, which is the final text.
+#
+# It holds no secret and installs nothing: check-commit-message.mjs has no dependency and reads the
+# event file, so no author text is interpolated into a script.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  merge_group:
+
+permissions: {}
+
+# An edit cancels the run of the text it replaces.
+concurrency:
+  group: commit-message-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  commit-message:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # merge_group: every commit between the target branch and the queue entry
+          persist-credentials: false
+
+      - name: Check the title and the description
+        run: node .github/semantic-release/check-commit-message.mjs
