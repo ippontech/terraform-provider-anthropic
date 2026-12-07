@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+
 	"github.com/ippontech/terraform-provider-anthropic/internal/admin"
 	"github.com/ippontech/terraform-provider-anthropic/internal/platform"
 	"github.com/ippontech/terraform-provider-anthropic/internal/services/workspaces"
@@ -71,6 +73,14 @@ func isolateAWSEnv(t *testing.T) {
 		t.Setenv(k, f)
 	}
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	// No test reaches the real STS: one that assumes a role sets its own
+	// fake endpoint after this.
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request sent to the default STS endpoint: %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(sts.Close)
+	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 }
 
 var awsAttrTypes = map[string]tftypes.Type{
@@ -522,6 +532,11 @@ func TestConfigureAWSRejects(t *testing.T) {
 		return m
 	}
 	ws := tfString(awsTestWorkspace)
+	// A readable file, so that the conflict is the first error reported.
+	configFile := filepath.Join(t.TempDir(), "config")
+	writeFile(t, configFile, "[default]\nregion = us-west-2\n")
+	noDefaultProfile := filepath.Join(t.TempDir(), "config")
+	writeFile(t, noDefaultProfile, fmt.Sprintf("[profile other]\naws_access_key_id = %s\naws_secret_access_key = %s\n", awsTestAccessKey, awsTestSecretKey))
 	tests := []struct {
 		name        string
 		config      map[string]tftypes.Value
@@ -558,10 +573,17 @@ func TestConfigureAWSRejects(t *testing.T) {
 		{"role session name too short", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"role_arn": awsTestRoleARN, "role_session_name": "x"}))}, nil, "Invalid Role Session Name", "2 and 64"},
 		{"role duration too short", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"role_arn": awsTestRoleARN, "role_duration_seconds": 60}))}, nil, "Invalid Role Duration", "900 and 43200"},
 		{"role duration too long", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"role_arn": awsTestRoleARN, "role_duration_seconds": 43201}))}, nil, "Invalid Role Duration", "900 and 43200"},
+		// 18446745000 s is 926 s once multiplied into a time.Duration, which
+		// overflows int64 nanoseconds: the range check must see the seconds.
+		{"role duration overflowing time.Duration", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"role_arn": awsTestRoleARN, "role_duration_seconds": 18446745000}))}, nil, "Invalid Role Duration", "900 and 43200"},
 		{"unknown role_arn", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"role_arn": tftypes.UnknownValue}))}, nil, "Unknown AWS Configuration", "aws.role_arn"},
-		{"shared_config_files and access_key", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"shared_config_files": []tftypes.Value{tfString("/x")}}))}, nil, "Conflicting AWS Credentials", "shared_config_files"},
+		{"shared_config_files and access_key", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"shared_config_files": []tftypes.Value{tfString(configFile)}}))}, nil, "Conflicting AWS Credentials", "shared_config_files"},
 		{"empty shared_config_files path", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString("")}})}, nil, "Invalid AWS Configuration", "empty path"},
-		{"missing shared_config_files file", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString("/does/not/exist")}})}, nil, "Unable to Resolve AWS Credentials", "credentials"},
+		{"missing shared_config_files file", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString("/does/not/exist")}})}, nil, "Invalid AWS Configuration", `"/does/not/exist"`},
+		{"shared_config_files directory", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString(t.TempDir())}})}, nil, "Invalid AWS Configuration", "not a regular file"},
+		// Without profile, the files' default profile is the one read, and
+		// it must exist.
+		{"shared_config_files without a default profile", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString(noDefaultProfile)}})}, nil, "Unable to Resolve AWS Credentials", "default"},
 		{"unknown shared_config_files", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": tftypes.UnknownValue})}, nil, "Unknown AWS Configuration", "aws.shared_config_files"},
 		{"no credentials anywhere", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion})}, nil, "Unable to Configure Claude Platform on AWS", "credentials"},
 	}
@@ -888,5 +910,252 @@ func TestConfigureAWSSharedConfigFilesWithoutRole(t *testing.T) {
 	r := gw.recorded()[0]
 	if r.sigErr != nil || r.header.Get("X-Api-Key") != "" {
 		t.Errorf("signature = %v, x-api-key = %q: want a SigV4 request signed with the file's credentials", r.sigErr, r.header.Get("X-Api-Key"))
+	}
+}
+
+// TestConfigureAWSSharedConfigFileUnreadable: a file the provider cannot read
+// fails Configure, as a missing one does, instead of being skipped.
+func TestConfigureAWSSharedConfigFileUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	isolateAWSEnv(t)
+	f := filepath.Join(t.TempDir(), "config")
+	writeFile(t, f, fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", awsTestAccessKey, awsTestSecretKey))
+	if err := os.Chmod(f, 0); err != nil {
+		t.Fatal(err)
+	}
+	resp := configureProvider(t, map[string]tftypes.Value{
+		"workspace_id": tfString(awsTestWorkspace),
+		"aws":          awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString(f)}}),
+	})
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("Configure succeeded")
+	}
+	e := resp.Diagnostics.Errors()[0]
+	if e.Summary() != "Invalid AWS Configuration" || !strings.Contains(e.Detail(), f) || !strings.Contains(e.Detail(), "permission denied") {
+		t.Errorf("error = %q: %q", e.Summary(), e.Detail())
+	}
+}
+
+// credentialProcessConfig is a shared config file whose default profile runs
+// credential_process, printing the test credentials with the given expiry.
+func credentialProcessConfig(t *testing.T, expires time.Time) string {
+	t.Helper()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "credentials.json")
+	writeFile(t, out, fmt.Sprintf(`{"Version":1,"AccessKeyId":%q,"SecretAccessKey":%q,"Expiration":%q}`,
+		awsTestAccessKey, awsTestSecretKey, expires.UTC().Format(time.RFC3339)))
+	config := filepath.Join(dir, "config")
+	writeFile(t, config, fmt.Sprintf("[default]\ncredential_process = cat '%s'\n", out))
+	return config
+}
+
+// TestConfigureAWSSharedConfigFilesAreTheOnlySource: with shared_config_files,
+// the credentials come from the files' profile (default unless profile says
+// otherwise), never from the environment's keys or web identity, AWS_PROFILE,
+// AWS_SHARED_CREDENTIALS_FILE or ~/.aws/credentials, which the AWS SDK would
+// otherwise rank before or merge over the named files.
+func TestConfigureAWSSharedConfigFilesAreTheOnlySource(t *testing.T) {
+	right := fmt.Sprintf("aws_access_key_id = %s\naws_secret_access_key = %s\n", awsTestAccessKey, awsTestSecretKey)
+	wrong := "aws_access_key_id = AKIAAMBIENTWRONG\naws_secret_access_key = ambientWrongSecret\n"
+	tests := []struct {
+		name  string
+		block map[string]any
+		// file returns the path of the named file.
+		file  func(t *testing.T) string
+		setup func(t *testing.T)
+	}{
+		{
+			name: "static keys over environment keys",
+			file: func(t *testing.T) string {
+				t.Helper()
+				f := filepath.Join(t.TempDir(), "config")
+				writeFile(t, f, "[default]\n"+right)
+				return f
+			},
+		},
+		{
+			name: "credential_process over environment keys",
+			file: func(t *testing.T) string { t.Helper(); return credentialProcessConfig(t, time.Now().Add(time.Hour)) },
+		},
+		{
+			name: "default profile over AWS_PROFILE",
+			file: func(t *testing.T) string {
+				t.Helper()
+				f := filepath.Join(t.TempDir(), "config")
+				writeFile(t, f, "[default]\n"+right+"\n[profile other]\n"+wrong)
+				return f
+			},
+			setup: func(t *testing.T) { t.Helper(); t.Setenv("AWS_PROFILE", "other") },
+		},
+		{
+			name:  "profile over AWS_SHARED_CREDENTIALS_FILE",
+			block: map[string]any{"profile": "named"},
+			file: func(t *testing.T) string {
+				t.Helper()
+				f := filepath.Join(t.TempDir(), "config")
+				writeFile(t, f, "[default]\n"+wrong+"\n[profile named]\n"+right)
+				return f
+			},
+			setup: func(t *testing.T) {
+				t.Helper()
+				writeFile(t, os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), "[default]\n"+wrong+"\n[named]\n"+wrong)
+			},
+		},
+		{
+			name: "static keys over web identity",
+			file: func(t *testing.T) string {
+				t.Helper()
+				f := filepath.Join(t.TempDir(), "config")
+				writeFile(t, f, "[default]\n"+right)
+				return f
+			},
+			setup: func(t *testing.T) {
+				t.Helper()
+				token := filepath.Join(t.TempDir(), "token")
+				writeFile(t, token, "web-identity-token")
+				t.Setenv("AWS_ACCESS_KEY_ID", "")
+				t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+				t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
+				t.Setenv("AWS_ROLE_ARN", awsTestRoleARN)
+				trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					t.Errorf("web identity sent to STS: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusTeapot)
+				}))
+				t.Cleanup(trap.Close)
+				t.Setenv("AWS_ENDPOINT_URL_STS", trap.URL)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateAWSEnv(t)
+			exportFirstPartyEnvironment(t)
+			// Ambient credentials a run might carry for another tool.
+			t.Setenv("AWS_ACCESS_KEY_ID", "AKIAAMBIENTWRONG")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "ambientWrongSecret")
+			writeFile(t, os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), "[default]\n"+wrong)
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			gw := newSigV4Gateway(t, awssdk.Credentials{AccessKeyID: awsTestAccessKey, SecretAccessKey: awsTestSecretKey}, gatewayAnswers)
+			block := map[string]any{"region": awsTestRegion, "base_url": gw.srv.URL, "shared_config_files": []tftypes.Value{tfString(tt.file(t))}}
+			maps.Copy(block, tt.block)
+
+			pd := providerDataFrom(t, configureProvider(t, map[string]tftypes.Value{
+				"workspace_id": tfString(awsTestWorkspace),
+				"aws":          awsValue(block),
+			}))
+			if _, err := pd.Client.Models.Get(context.Background(), "claude-sonnet-5-5", anthropic.ModelGetParams{}); err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			if r := gw.recorded()[0]; r.sigErr != nil {
+				t.Errorf("want a request signed with the named file's credentials: %v", r.sigErr)
+			}
+		})
+	}
+}
+
+// TestConfigureAWSSharedConfigFilesExpandHome: a leading ~ names the home
+// directory, as in the AWS provider; the AWS SDK itself does not expand it.
+func TestConfigureAWSSharedConfigFilesExpandHome(t *testing.T) {
+	isolateAWSEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeFile(t, filepath.Join(home, "tfc-config"), fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", awsTestAccessKey, awsTestSecretKey))
+	gw := newSigV4Gateway(t, awssdk.Credentials{AccessKeyID: awsTestAccessKey, SecretAccessKey: awsTestSecretKey}, gatewayAnswers)
+
+	pd := providerDataFrom(t, configureProvider(t, map[string]tftypes.Value{
+		"workspace_id": tfString(awsTestWorkspace),
+		"aws": awsValue(map[string]any{
+			"region": awsTestRegion, "base_url": gw.srv.URL,
+			"shared_config_files": []tftypes.Value{tfString("~/tfc-config")},
+		}),
+	}))
+	if _, err := pd.Client.Models.Get(context.Background(), "claude-sonnet-5-5", anthropic.ModelGetParams{}); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if r := gw.recorded()[0]; r.sigErr != nil {
+		t.Errorf("signature: %v", r.sigErr)
+	}
+}
+
+// TestConfigureAWSCredentialsAboutToExpire: credentials resolved from the files
+// are handed to the SDK client as static ones and never refreshed, so
+// credentials with less than 5 minutes left fail Configure, naming the expiry.
+func TestConfigureAWSCredentialsAboutToExpire(t *testing.T) {
+	isolateAWSEnv(t)
+	expires := time.Now().Add(time.Minute)
+	resp := configureProvider(t, map[string]tftypes.Value{
+		"workspace_id": tfString(awsTestWorkspace),
+		"aws": awsValue(map[string]any{
+			"region": awsTestRegion, "base_url": "https://gateway.invalid",
+			"shared_config_files": []tftypes.Value{tfString(credentialProcessConfig(t, expires))},
+		}),
+	})
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("Configure succeeded")
+	}
+	e := resp.Diagnostics.Errors()[0]
+	if e.Summary() != "Unable to Resolve AWS Credentials" || !strings.Contains(e.Detail(), expires.UTC().Format(time.RFC3339)) ||
+		!strings.Contains(e.Detail(), "duration_seconds") {
+		t.Errorf("error = %q: %q", e.Summary(), e.Detail())
+	}
+}
+
+func TestCheckCredentialLifetime(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name    string
+		creds   awssdk.Credentials
+		wantErr bool
+	}{
+		{"cannot expire", awssdk.Credentials{}, false},
+		{"already expired", awssdk.Credentials{CanExpire: true, Expires: now.Add(-time.Minute)}, true},
+		{"just under 5 minutes", awssdk.Credentials{CanExpire: true, Expires: now.Add(5*time.Minute - time.Second)}, true},
+		{"5 minutes", awssdk.Credentials{CanExpire: true, Expires: now.Add(5 * time.Minute)}, false},
+		// What a profile that assumes a role gets by default.
+		{"15 minutes", awssdk.Credentials{CanExpire: true, Expires: now.Add(15 * time.Minute)}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := checkCredentialLifetime(tt.creds, now); (err != nil) != tt.wantErr {
+				t.Errorf("checkCredentialLifetime = %v, want error %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestConfigureAWSAssumeRoleTimesOut: an STS endpoint that never answers fails
+// Configure on role_arn once assumeRoleTimeout has passed, saying so.
+func TestConfigureAWSAssumeRoleTimesOut(t *testing.T) {
+	isolateAWSEnv(t)
+	saved := assumeRoleTimeout
+	assumeRoleTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { assumeRoleTimeout = saved })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Runs before srv.Close, which waits for the handlers.
+	t.Cleanup(func() { close(release) })
+	t.Setenv("AWS_ENDPOINT_URL_STS", srv.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", awsTestAccessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", awsTestSecretKey)
+
+	resp := configureProvider(t, map[string]tftypes.Value{
+		"workspace_id": tfString(awsTestWorkspace),
+		"aws":          awsValue(map[string]any{"region": awsTestRegion, "role_arn": awsTestRoleARN, "base_url": "https://gateway.invalid"}),
+	})
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("Configure succeeded")
+	}
+	e := resp.Diagnostics.Errors()[0]
+	if e.Summary() != "Unable to Assume Role" || !strings.Contains(e.Detail(), "timed out") || !strings.Contains(e.Detail(), awsTestRoleARN) {
+		t.Errorf("error = %q: %q", e.Summary(), e.Detail())
 	}
 }

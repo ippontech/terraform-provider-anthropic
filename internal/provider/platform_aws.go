@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
@@ -24,6 +26,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+
 	"github.com/ippontech/terraform-provider-anthropic/internal/platform"
 )
 
@@ -71,7 +74,16 @@ const (
 	defaultRoleDuration = time.Hour
 	minRoleDuration     = 15 * time.Minute
 	maxRoleDuration     = 12 * time.Hour
+
+	// minCredentialLifetime is the least lifetime credentials resolved by this
+	// provider must have left, since the SDK client never refreshes them. Well
+	// under 15 minutes, the session a profile that assumes a role itself gets
+	// by default.
+	minCredentialLifetime = 5 * time.Minute
 )
+
+// assumeRoleTimeout bounds the AssumeRole call of role_arn, a var for tests.
+var assumeRoleTimeout = 2 * time.Minute
 
 func awsSchema() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
@@ -130,15 +142,22 @@ func awsSchema() schema.SingleNestedAttribute {
 			"shared_config_files": schema.ListAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
-				Description: "Paths of AWS shared configuration files to take credentials from, in place of the default " +
-					"~/.aws/config, as the AWS provider's shared_config_files does (together with profile when set). " +
-					"HCP Terraform dynamic credentials reach a provider only through the file named by the " +
-					"tfc_aws_dynamic_credentials variable, so pass that path here. Conflicts with api_key and access_key.",
+				Description: "Paths of AWS shared configuration files to take credentials from, from profile or else the " +
+					"default profile. They are the only shared configuration read: ~/.aws/config, ~/.aws/credentials, " +
+					"AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE and AWS_PROFILE are not, nor are credentials in the " +
+					"environment (AWS_ACCESS_KEY_ID, AWS_WEB_IDENTITY_TOKEN_FILE) unless the profile's credential_source " +
+					"says so; a profile without credentials of its own still falls back, as in the AWS SDK, to ECS " +
+					"container credentials or the EC2 instance metadata service. Each file must exist and be readable; a " +
+					"leading ~ is the home directory. HCP Terraform dynamic credentials reach a provider only through the " +
+					"file named by the tfc_aws_dynamic_credentials variable, so pass that path here. The credentials are " +
+					"resolved once and not refreshed: an apply must finish within their lifetime, Configure fails when " +
+					"less than 5 minutes are left, and a profile that assumes a role should set duration_seconds (the AWS " +
+					"SDK otherwise asks for 15 minutes). Conflicts with api_key and access_key.",
 			},
 			"role_arn": schema.StringAttribute{
 				Optional: true,
-				Description: "ARN of an IAM role to assume with the credentials resolved from profile, access_key/secret_key " +
-					"or the AWS default chain, as the AWS provider's assume_role does. Requests are then signed with the " +
+				Description: "ARN of an IAM role to assume with the credentials resolved from profile, access_key/secret_key, " +
+					"shared_config_files or the AWS default chain, as the AWS provider's assume_role does. Requests are then signed with the " +
 					"role's temporary credentials. Use it when the identity the run starts with (for instance an HCP " +
 					"Terraform workload identity role) is not the account that holds the workspace. Conflicts with api_key. " +
 					"The credentials are not refreshed.",
@@ -313,24 +332,61 @@ func checkAWSCredentialSources(m awsModel, diags *diag.Diagnostics) int {
 	return sources
 }
 
-// readSharedConfigFiles returns the paths of shared_config_files, checked.
+// readSharedConfigFiles returns the paths of shared_config_files, a leading ~
+// expanded, each checked to be a regular file this process can read: the AWS
+// SDK skips a file it cannot open and falls back to other credentials.
 func readSharedConfigFiles(ctx context.Context, m awsModel, diags *diag.Diagnostics) []string {
 	if m.SharedConfigFiles.IsNull() || m.SharedConfigFiles.IsUnknown() {
 		return nil
 	}
 	var files []string
 	diags.Append(m.SharedConfigFiles.ElementsAs(ctx, &files, false)...)
-	for _, p := range files {
+	attribute := path.Root("aws").AtName("shared_config_files")
+	for i, p := range files {
 		if p == "" {
-			diags.AddAttributeError(path.Root("aws").AtName("shared_config_files"), "Invalid AWS Configuration",
+			diags.AddAttributeError(attribute, "Invalid AWS Configuration",
 				"aws.shared_config_files must not contain an empty path.")
+			continue
 		}
+		expanded, err := checkSharedConfigFile(p)
+		if err != nil {
+			diags.AddAttributeError(attribute, "Invalid AWS Configuration", fmt.Sprintf(
+				"aws.shared_config_files: %s. Each path must name a file this process can read.", err))
+			continue
+		}
+		files[i] = expanded
 	}
 	if len(files) > 0 && (m.APIKey.ValueString() != "" || m.AccessKey.ValueString() != "") {
 		diags.AddAttributeError(path.Root("aws").AtName("shared_config_files"), "Conflicting AWS Credentials",
 			"aws.shared_config_files names where credentials are read from and cannot be combined with aws.api_key or aws.access_key.")
 	}
 	return files
+}
+
+// checkSharedConfigFile expands a leading "~" or "~/" of p to the home
+// directory, which the AWS SDK does not do, and returns the path once it names
+// a regular file that opens.
+func checkSharedConfigFile(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot expand %q: %w", p, err)
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", fmt.Errorf("cannot read %q: %w", p, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%q is not a regular file", p)
+	}
+	f, err := os.Open(p) // #nosec G304 -- a path the configuration names, opened only to check it
+	if err != nil {
+		return "", fmt.Errorf("cannot read %q: %w", p, err)
+	}
+	_ = f.Close()
+	return p, nil
 }
 
 // resolveAWSRole checks the role_* attributes and returns the role to assume,
@@ -366,10 +422,14 @@ func resolveAWSRole(m awsModel, diags *diag.Diagnostics) *awsRole {
 	}
 	duration := defaultRoleDuration
 	if !m.RoleDurationSeconds.IsNull() && !m.RoleDurationSeconds.IsUnknown() {
-		duration = time.Duration(m.RoleDurationSeconds.ValueInt64()) * time.Second
-		if duration < minRoleDuration || duration > maxRoleDuration {
+		// The seconds are checked, not the time.Duration: a huge value
+		// overflows the nanoseconds and can wrap into the range.
+		seconds := m.RoleDurationSeconds.ValueInt64()
+		if seconds < int64(minRoleDuration/time.Second) || seconds > int64(maxRoleDuration/time.Second) {
 			diags.AddAttributeError(path.Root("aws").AtName("role_duration_seconds"), "Invalid Role Duration",
 				"aws.role_duration_seconds must be between 900 and 43200 seconds.")
+		} else {
+			duration = time.Duration(seconds) * time.Second
 		}
 	}
 	return &awsRole{arn: roleARN, sessionName: sessionName, externalID: m.RoleExternalID.ValueString(), duration: duration}
@@ -421,47 +481,96 @@ func checkAWSRegion(m awsModel, apiKey string, diags *diag.Diagnostics) string {
 // role_arn: from the files, a profile, access_key/secret_key or the AWS default
 // chain, then, with role_arn, from the role assumed with them, as the AWS
 // provider's assume_role does. The SDK client takes static credentials and does
-// not refresh them. A role assumed from another role's credentials lasts at most
-// an hour, whatever role_duration_seconds says. The STS endpoint follows the
-// SDK's own AWS_ENDPOINT_URL_STS.
+// not refresh them, so credentials about to expire are refused. A role assumed
+// from another role's credentials lasts at most an hour, whatever
+// role_duration_seconds says. The STS endpoint follows the SDK's own
+// AWS_ENDPOINT_URL_STS.
 func resolveAWSCredentials(ctx context.Context, cfg *anthropicaws.ClientConfig, src awsSource) error {
-	loadOpts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(src.region)}
-	if len(src.configFiles) > 0 {
-		loadOpts = append(loadOpts, awsconfig.WithSharedConfigFiles(src.configFiles))
-	}
-	if cfg.AWSProfile != "" {
-		loadOpts = append(loadOpts, awsconfig.WithSharedConfigProfile(cfg.AWSProfile))
-	}
-	if cfg.AWSAccessKey != "" {
-		loadOpts = append(loadOpts, awsconfig.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(cfg.AWSAccessKey, cfg.AWSSecretAccessKey, cfg.AWSSessionToken)))
-	}
-	base, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
+	base, err := awsconfig.LoadDefaultConfig(ctx, awsLoadOptions(cfg, src)...)
 	if err != nil {
 		return fmt.Errorf("load the AWS configuration: %w", err)
 	}
-	provider := base.Credentials
-	if role := src.role; role != nil {
-		provider = stscreds.NewAssumeRoleProvider(sts.NewFromConfig(base), role.arn, func(o *stscreds.AssumeRoleOptions) {
-			o.RoleSessionName = role.sessionName
-			o.Duration = role.duration
-			if role.externalID != "" {
-				o.ExternalID = awssdk.String(role.externalID)
-			}
-		})
-	}
-	creds, err := provider.Retrieve(ctx)
+	// Not bounded: credential_process or an SSO login may wait on a person.
+	// base.Credentials caches them, so AssumeRole below signs without
+	// resolving them again under its own deadline.
+	creds, err := base.Credentials.Retrieve(ctx)
 	if err != nil {
-		if src.role != nil {
-			return fmt.Errorf("assume %s: %w", src.role.arn, err)
-		}
 		return fmt.Errorf("retrieve the AWS credentials: %w", err)
+	}
+	if src.role != nil {
+		if creds, err = assumeAWSRole(ctx, base, *src.role); err != nil {
+			return err
+		}
+	}
+	if err := checkCredentialLifetime(creds, time.Now()); err != nil {
+		return err
 	}
 	cfg.AWSProfile = ""
 	cfg.AWSAccessKey = creds.AccessKeyID
 	cfg.AWSSecretAccessKey = creds.SecretAccessKey
 	cfg.AWSSessionToken = creds.SessionToken
 	return nil
+}
+
+// awsLoadOptions returns the AWS SDK options of resolveAWSCredentials. With
+// shared_config_files, the named files are the only shared configuration: a
+// profile set here (default unless profile says otherwise) wins over
+// AWS_PROFILE and over the environment's keys and web identity, which the SDK
+// otherwise ranks before an implicit default profile, and an empty, non-nil
+// credentials file list keeps AWS_SHARED_CREDENTIALS_FILE and
+// ~/.aws/credentials from being merged over the files.
+func awsLoadOptions(cfg *anthropicaws.ClientConfig, src awsSource) []func(*awsconfig.LoadOptions) error {
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(src.region)}
+	profile := cfg.AWSProfile
+	if len(src.configFiles) > 0 {
+		if profile == "" {
+			profile = "default"
+		}
+		opts = append(opts, awsconfig.WithSharedConfigFiles(src.configFiles), awsconfig.WithSharedCredentialsFiles([]string{}))
+	}
+	if profile != "" {
+		opts = append(opts, awsconfig.WithSharedConfigProfile(profile))
+	}
+	if cfg.AWSAccessKey != "" {
+		opts = append(opts, awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(cfg.AWSAccessKey, cfg.AWSSecretAccessKey, cfg.AWSSessionToken)))
+	}
+	return opts
+}
+
+// assumeAWSRole assumes role with the credentials of base, within
+// assumeRoleTimeout: an STS endpoint that does not answer would otherwise hold
+// Configure until Terraform gives up.
+func assumeAWSRole(ctx context.Context, base awssdk.Config, role awsRole) (awssdk.Credentials, error) {
+	provider := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(base), role.arn, func(o *stscreds.AssumeRoleOptions) {
+		o.RoleSessionName = role.sessionName
+		o.Duration = role.duration
+		if role.externalID != "" {
+			o.ExternalID = awssdk.String(role.externalID)
+		}
+	})
+	stsCtx, cancel := context.WithTimeout(ctx, assumeRoleTimeout)
+	defer cancel()
+	creds, err := provider.Retrieve(stsCtx)
+	if err != nil && stsCtx.Err() != nil && ctx.Err() == nil {
+		return creds, fmt.Errorf("assume %s: timed out after %s waiting for STS: %w", role.arn, assumeRoleTimeout, err)
+	}
+	if err != nil {
+		return creds, fmt.Errorf("assume %s: %w", role.arn, err)
+	}
+	return creds, nil
+}
+
+// checkCredentialLifetime refuses credentials with less than
+// minCredentialLifetime left at now: handed to the SDK client as static ones,
+// they are never refreshed and must outlast the run.
+func checkCredentialLifetime(creds awssdk.Credentials, now time.Time) error {
+	if !creds.CanExpire || !creds.Expires.Before(now.Add(minCredentialLifetime)) {
+		return nil
+	}
+	return fmt.Errorf("the AWS credentials expire at %s, in less than 5 minutes, and are not refreshed during the run: "+
+		"refresh the login, or raise duration_seconds of the profile's role (role_duration_seconds with role_arn)",
+		creds.Expires.UTC().Format(time.RFC3339))
 }
 
 // newAWSClient builds the single SDK client of a Claude Platform on AWS alias.

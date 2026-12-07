@@ -116,6 +116,8 @@ provider "anthropic" {
 }
 ```
 
+With `shared_config_files`, the named files are the only AWS shared configuration files read: credentials come from `profile`, or else the `default` profile, of those files, never from `~/.aws/credentials`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_PROFILE` or credentials exported in the environment (`AWS_ACCESS_KEY_ID`, `AWS_WEB_IDENTITY_TOKEN_FILE`). A profile without credentials of its own still falls back, as in the AWS SDK, to ECS container credentials or the EC2 instance metadata service. A missing or unreadable file fails the run instead of being skipped, and a leading `~` is the home directory. The credentials are resolved once, when the provider is configured, and not refreshed, so an apply must finish within their lifetime: the provider refuses credentials with less than 5 minutes left. A profile of those files that assumes a role itself should set `duration_seconds`, since the AWS SDK otherwise asks for 15 minutes.
+
 `role_session_name` (default `terraform-provider-anthropic`, 2 to 64 characters), `role_external_id` and `role_duration_seconds` (900 to 43200, default 3600) refine the call. The credentials are not refreshed during a run, and AWS limits a role assumed from another role's credentials, such as one reached through an HCP Terraform run role or an SSO session, to one hour, whatever the role's maximum session duration: a longer `role_duration_seconds` is then refused by AWS. `role_arn` conflicts with `api_key`.
 
 ## 3. IAM permissions of the Terraform principal
