@@ -28,6 +28,8 @@ import (
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/ippontech/terraform-provider-anthropic/internal/admin"
@@ -597,9 +599,16 @@ func TestConfigureAWSRejects(t *testing.T) {
 		{"session_token alone", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "session_token": "t"})}, nil, "Incomplete AWS Credentials", "session_token"},
 		{"unknown profile", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "profile": "absent"})}, nil, "Unable to Configure Claude Platform on AWS", "absent"},
 		{"assume_role and api_key", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "api_key": "k", "assume_role": role()})}, nil, "Conflicting AWS Credentials", "aws.assume_role"},
-		{"role session name too short", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": "x"})}))}, nil, "Invalid Role Session Name", "2 and 64"},
-		{"role session name too long", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": strings.Repeat("s", 65)})}))}, nil, "Invalid Role Session Name", "2 and 64"},
-		{"empty role session name", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": ""})}))}, nil, "Invalid Role Session Name", "2 and 64"},
+		{"role session name too short", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": "x"})}))}, nil, "Invalid Role Session Name", `got "x"`},
+		{"role session name too long", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": strings.Repeat("s", 65)})}))}, nil, "Invalid Role Session Name", "2 to 64"},
+		{"role session name with a space", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": "run 1"})}))}, nil, "Invalid Role Session Name", `got "run 1"`},
+		{"empty role session name", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "session_name": ""})}))}, nil, "Invalid Role Session Name", `got ""`},
+		// A set assume_role is a role: a missing or empty role_arn fails
+		// instead of falling back to the starting credentials.
+		{"assume_role without role_arn", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{})}))}, nil, "Invalid Role ARN", `got ""`},
+		{"role_arn not an ARN", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": "terraform-claude-platform"})}))}, nil, "Invalid Role ARN", "terraform-claude-platform"},
+		{"role_arn of a user", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": "arn:aws:iam::123456789012:user/alice"})}))}, nil, "Invalid Role ARN", "user/alice"},
+		{"role_arn with a short account", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": "arn:aws:iam::1234:role/r"})}))}, nil, "Invalid Role ARN", "1234"},
 		{"role duration too short", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "duration": "14m59s"})}))}, nil, "Invalid Role Duration", "15m to 12h"},
 		{"role duration too long", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "duration": "12h0m1s"})}))}, nil, "Invalid Role Duration", "15m to 12h"},
 		{"role duration without a unit", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "duration": "3600"})}))}, nil, "Invalid Role Duration", `got "3600"`},
@@ -610,6 +619,8 @@ func TestConfigureAWSRejects(t *testing.T) {
 		{"unknown assume_role", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(tftypes.UnknownValue)}))}, nil, "Unknown AWS Configuration", "aws.assume_role depends"},
 		{"unknown role_arn", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": tftypes.UnknownValue})}))}, nil, "Unknown AWS Configuration", "aws.assume_role.role_arn"},
 		{"unknown role duration", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"assume_role": assumeRole(map[string]any{"role_arn": awsTestRoleARN, "duration": tftypes.UnknownValue})}))}, nil, "Unknown AWS Configuration", "aws.assume_role.duration"},
+		// Read as unset, an empty list would fall back to the ambient identity.
+		{"empty shared_config_files", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{}})}, nil, "Invalid AWS Configuration", "at least one file"},
 		{"shared_config_files and access_key", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(with(map[string]any{"shared_config_files": []tftypes.Value{tfString(configFile)}}))}, nil, "Conflicting AWS Credentials", "shared_config_files"},
 		{"empty shared_config_files path", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString("")}})}, nil, "Invalid AWS Configuration", "empty path"},
 		{"missing shared_config_files file", map[string]tftypes.Value{"workspace_id": ws, "aws": awsValue(map[string]any{"region": awsTestRegion, "shared_config_files": []tftypes.Value{tfString("/does/not/exist")}})}, nil, "Invalid AWS Configuration", `"/does/not/exist"`},
@@ -624,10 +635,13 @@ func TestConfigureAWSRejects(t *testing.T) {
 	wantPaths := map[string]string{
 		"assume_role and api_key":                       "aws.assume_role",
 		"role session name too long":                    "aws.assume_role.session_name",
+		"assume_role without role_arn":                  "aws.assume_role.role_arn",
+		"role_arn of a user":                            "aws.assume_role.role_arn",
 		"role duration without a unit":                  "aws.assume_role.duration",
 		"unknown assume_role":                           "aws.assume_role",
 		"unknown role_arn":                              "aws.assume_role.role_arn",
 		"unknown role duration":                         "aws.assume_role.duration",
+		"empty shared_config_files":                     "aws.shared_config_files",
 		"shared_config_files without a default profile": "aws.shared_config_files",
 	}
 	for _, tt := range tests {
@@ -752,8 +766,10 @@ func TestRegistryDeclaresAWSForEveryType(t *testing.T) {
 	}
 }
 
-// fakeSTS answers AssumeRole with temporary credentials and records the
-// request. It is reached through AWS_ENDPOINT_URL_STS, which the AWS SDK reads.
+// fakeSTS answers AssumeRole with temporary credentials, expiring at
+// creds.Expires when creds.CanExpire and in 2099 otherwise, and records the
+// request; it refuses the call when creds has no access key. It is reached
+// through AWS_ENDPOINT_URL_STS, which the AWS SDK reads.
 type fakeSTS struct {
 	srv *httptest.Server
 
@@ -776,12 +792,16 @@ func newFakeSTS(t *testing.T, creds awssdk.Credentials) *fakeSTS {
 			_, _ = fmt.Fprint(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not allowed to assume the role</Message></Error><RequestId>r</RequestId></ErrorResponse>`)
 			return
 		}
+		expires := "2099-01-01T00:00:00Z"
+		if creds.CanExpire {
+			expires = creds.Expires.UTC().Format(time.RFC3339)
+		}
 		w.Header().Set("Content-Type", "text/xml")
 		_, _ = fmt.Fprintf(w, `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials>`+
 			`<AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey><SessionToken>%s</SessionToken>`+
-			`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials><AssumedRoleUser><AssumedRoleId>AROAEXAMPLE:s</AssumedRoleId>`+
+			`<Expiration>%s</Expiration></Credentials><AssumedRoleUser><AssumedRoleId>AROAEXAMPLE:s</AssumedRoleId>`+
 			`<Arn>arn:aws:sts::123456789012:assumed-role/test-role/s</Arn></AssumedRoleUser></AssumeRoleResult>`+
-			`<ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></AssumeRoleResponse>`, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
+			`<ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></AssumeRoleResponse>`, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken, expires)
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -1160,6 +1180,84 @@ func TestConfigureAWSCredentialsAboutToExpire(t *testing.T) {
 	}
 }
 
+// TestConfigureAWSCredentialErrorAttribute: a failure to resolve the
+// credentials goes to the attribute of the stage that failed. The starting
+// credentials go to where they come from (shared_config_files, else profile,
+// else the block), with or without a role; only the AssumeRole call goes to
+// assume_role.role_arn, and the lifetime of the role's credentials to
+// assume_role.duration.
+func TestConfigureAWSCredentialErrorAttribute(t *testing.T) {
+	noDefaultProfile := func(t *testing.T) string {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "config")
+		writeFile(t, f, fmt.Sprintf("[profile other]\naws_access_key_id = %s\naws_secret_access_key = %s\n", awsTestAccessKey, awsTestSecretKey))
+		return f
+	}
+	failingProcess := func(t *testing.T) string {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "config")
+		writeFile(t, f, "[default]\ncredential_process = false\n")
+		return f
+	}
+	keys := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("AWS_ACCESS_KEY_ID", awsTestAccessKey)
+		t.Setenv("AWS_SECRET_ACCESS_KEY", awsTestSecretKey)
+	}
+	tests := []struct {
+		name        string
+		block       map[string]any
+		files       func(t *testing.T) string
+		setup       func(t *testing.T)
+		sts         awssdk.Credentials
+		wantSummary string
+		wantPath    string
+		wantDetail  string
+	}{
+		{name: "files and role, no default profile", block: map[string]any{"assume_role": role()}, files: noDefaultProfile,
+			wantSummary: "Unable to Resolve AWS Credentials", wantPath: "aws.shared_config_files", wantDetail: "load the AWS configuration"},
+		{name: "files, failing credential_process", files: failingProcess,
+			wantSummary: "Unable to Resolve AWS Credentials", wantPath: "aws.shared_config_files", wantDetail: "retrieve the AWS credentials"},
+		{name: "files and role, failing credential_process", block: map[string]any{"assume_role": role()}, files: failingProcess,
+			wantSummary: "Unable to Resolve AWS Credentials", wantPath: "aws.shared_config_files", wantDetail: "retrieve the AWS credentials"},
+		{name: "absent profile and role", block: map[string]any{"profile": "absent", "assume_role": role()},
+			wantSummary: "Unable to Resolve AWS Credentials", wantPath: "aws.profile", wantDetail: "absent"},
+		{name: "role, no credentials anywhere", block: map[string]any{"assume_role": role()},
+			wantSummary: "Unable to Resolve AWS Credentials", wantPath: "aws", wantDetail: "retrieve the AWS credentials"},
+		{name: "role denied", block: map[string]any{"assume_role": role()}, setup: keys,
+			wantSummary: "Unable to Assume Role", wantPath: "aws.assume_role.role_arn", wantDetail: "AccessDenied"},
+		{name: "role credentials about to expire", block: map[string]any{"assume_role": role()}, setup: keys,
+			sts:         awssdk.Credentials{AccessKeyID: "ASIAASSUMEDEXAMPLE", SecretAccessKey: "s", SessionToken: "t", CanExpire: true, Expires: time.Now().Add(time.Minute)},
+			wantSummary: "Unable to Assume Role", wantPath: "aws.assume_role.duration", wantDetail: "raise aws.assume_role.duration"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateAWSEnv(t)
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			sts := newFakeSTS(t, tt.sts)
+			t.Setenv("AWS_ENDPOINT_URL_STS", sts.srv.URL)
+			block := map[string]any{"region": awsTestRegion, "base_url": "https://gateway.invalid"}
+			maps.Copy(block, tt.block)
+			if tt.files != nil {
+				block["shared_config_files"] = []tftypes.Value{tfString(tt.files(t))}
+			}
+			resp := configureProvider(t, map[string]tftypes.Value{"workspace_id": tfString(awsTestWorkspace), "aws": awsValue(block)})
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("Configure succeeded")
+			}
+			e := resp.Diagnostics.Errors()[0]
+			if e.Summary() != tt.wantSummary || !strings.Contains(e.Detail(), tt.wantDetail) {
+				t.Errorf("error = %q: %q, want %q containing %q", e.Summary(), e.Detail(), tt.wantSummary, tt.wantDetail)
+			}
+			if got := diagnosticPath(e); got != tt.wantPath {
+				t.Errorf("error on %q, want %q", got, tt.wantPath)
+			}
+		})
+	}
+}
+
 func TestCheckCredentialLifetime(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	for _, tt := range []struct {
@@ -1175,7 +1273,7 @@ func TestCheckCredentialLifetime(t *testing.T) {
 		{"15 minutes", awssdk.Credentials{CanExpire: true, Expires: now.Add(15 * time.Minute)}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := checkCredentialLifetime(tt.creds, now); (err != nil) != tt.wantErr {
+			if err := checkCredentialLifetime(tt.creds, now, "the hint"); (err != nil) != tt.wantErr {
 				t.Errorf("checkCredentialLifetime = %v, want error %v", err, tt.wantErr)
 			}
 		})
@@ -1183,12 +1281,10 @@ func TestCheckCredentialLifetime(t *testing.T) {
 }
 
 // TestConfigureAWSAssumeRoleTimesOut: an STS endpoint that never answers fails
-// Configure on assume_role.role_arn once assumeRoleTimeout has passed, saying so.
+// Configure on assume_role.role_arn once the AssumeRole timeout has passed,
+// saying so. configureAWS takes the timeout, so the test passes a short one.
 func TestConfigureAWSAssumeRoleTimesOut(t *testing.T) {
 	isolateAWSEnv(t)
-	saved := assumeRoleTimeout
-	assumeRoleTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { assumeRoleTimeout = saved })
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -1203,20 +1299,48 @@ func TestConfigureAWSAssumeRoleTimesOut(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", awsTestAccessKey)
 	t.Setenv("AWS_SECRET_ACCESS_KEY", awsTestSecretKey)
 
-	resp := configureProvider(t, map[string]tftypes.Value{
+	data := awsProviderModel(t, map[string]tftypes.Value{
 		"workspace_id": tfString(awsTestWorkspace),
 		"aws":          awsValue(map[string]any{"region": awsTestRegion, "assume_role": role(), "base_url": "https://gateway.invalid"}),
 	})
-	if !resp.Diagnostics.HasError() {
-		t.Fatal("Configure succeeded")
+	_, diags := configureAWS(context.Background(), data, 50*time.Millisecond)
+	if !diags.HasError() {
+		t.Fatal("configureAWS succeeded")
 	}
-	e := resp.Diagnostics.Errors()[0]
-	if e.Summary() != "Unable to Assume Role" || !strings.Contains(e.Detail(), "timed out") || !strings.Contains(e.Detail(), awsTestRoleARN) {
+	e := diags.Errors()[0]
+	if e.Summary() != "Unable to Assume Role" || !strings.Contains(e.Detail(), "timed out after 50ms") || !strings.Contains(e.Detail(), awsTestRoleARN) {
 		t.Errorf("error = %q: %q", e.Summary(), e.Detail())
 	}
 	if got := diagnosticPath(e); got != "aws.assume_role.role_arn" {
 		t.Errorf("error on %q, want aws.assume_role.role_arn", got)
 	}
+}
+
+// awsProviderModel decodes a provider configuration holding attrs, every other
+// attribute null, as Configure does, for tests that call configureAWS.
+func awsProviderModel(t *testing.T, attrs map[string]tftypes.Value) AnthropicProviderModel {
+	t.Helper()
+	ctx := context.Background()
+	schemaResp := &provider.SchemaResponse{}
+	(&AnthropicProvider{version: "test"}).Schema(ctx, provider.SchemaRequest{}, schemaResp)
+	objType, ok := schemaResp.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	if !ok {
+		t.Fatal("provider schema is not an object type")
+	}
+	values := make(map[string]tftypes.Value, len(objType.AttributeTypes))
+	for name, attrType := range objType.AttributeTypes {
+		if v, found := attrs[name]; found {
+			values[name] = v
+			continue
+		}
+		values[name] = tftypes.NewValue(attrType, nil)
+	}
+	var data AnthropicProviderModel
+	config := tfsdk.Config{Schema: schemaResp.Schema, Raw: tftypes.NewValue(objType, values)}
+	if diags := config.Get(ctx, &data); diags.HasError() {
+		t.Fatal(diags)
+	}
+	return data
 }
 
 // diagnosticPath is the attribute path of a diagnostic, "" when it has none.
