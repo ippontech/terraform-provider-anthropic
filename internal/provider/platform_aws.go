@@ -186,6 +186,25 @@ func awsSchema() schema.SingleNestedAttribute {
 	}
 }
 
+// configureAWS returns the SDK's client configuration of an alias whose aws
+// block is set: resolveAWS's checks, then, when the block names
+// shared_config_files or role_arn, the credentials this provider resolves
+// itself, with the error on the attribute behind the failing stage.
+func configureAWS(ctx context.Context, data AnthropicProviderModel) (*anthropicaws.ClientConfig, diag.Diagnostics) {
+	cfg, source, diags := resolveAWS(ctx, data)
+	if diags.HasError() || source == nil {
+		return cfg, diags
+	}
+	if err := resolveAWSCredentials(ctx, cfg, *source); err != nil {
+		summary, attribute := "Unable to Resolve AWS Credentials", "shared_config_files"
+		if source.role != nil {
+			summary, attribute = "Unable to Assume Role", "role_arn"
+		}
+		diags.AddAttributeError(path.Root("aws").AtName(attribute), summary, err.Error())
+	}
+	return cfg, diags
+}
+
 // resolveAWS checks the configuration of a provider alias whose aws block is
 // set and returns the SDK's client configuration for it, and, when the block
 // names shared_config_files or role_arn, how this provider resolves the
