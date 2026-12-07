@@ -1,8 +1,8 @@
 ---
 name: brainstorming
 description: >
-  Plans and scaffolds Anthropic API endpoints as Terraform resources/data sources
-  without a task management tool. TRIGGER when: user says "implement GitHub issues", references
+  Plans and scaffolds Anthropic API endpoints as Terraform resources/data sources.
+  TRIGGER when: user says "implement GitHub issues", references
   a range of GitHub issues to implement (e.g. "issues 52 to 57"), asks to
   parallelize implementation of multiple resources/data sources, or says
   "implement all [API name] APIs" or "work on a new API" (e.g. /v1/skills, /v1/environments).
@@ -14,8 +14,7 @@ model: opus
 # brainstorming
 
 Use this skill when you need to plan and scaffold the implementation of a new
-Anthropic API as Terraform resources and data sources in this provider, without
-using Vibe Kanban.
+Anthropic API as Terraform resources and data sources in this provider.
 
 ## Trigger
 
@@ -69,9 +68,28 @@ Create one issue per resource/data source. Each issue must include:
 
 ### Step 3 — Create GitHub issues and branches
 
-For each issue, in a **single parallel message**:
-- `mcp__github__issue_write` (method: `create`) — one GitHub issue per resource/data source
-- `mcp__github__create_branch` (from `main`) — one branch per issue
+Use the REST API through `gh api`, never `gh pr` / `gh issue` or `gh api graphql`: Claude Code cloud sessions refuse GitHub GraphQL (403), which those commands use. `{owner}` and `{repo}` are placeholders `gh api` fills in from the current repository's remote.
+
+First check that no open issue already covers the resource or data source:
+
+```bash
+repo=$(gh api repos/{owner}/{repo} --jq '.full_name')   # the repository the issues are created in
+gh api -X GET search/issues \
+  -f q="repo:$repo is:issue is:open <resource name>" \
+  --jq '.items[] | "\(.number) \(.title) \(.html_url)"'
+```
+
+Then, for each issue, in a **single parallel message**, create one GitHub issue and one branch from `main`. Write the issue body to a file first (`-F body=@<file>` reads it):
+
+```bash
+gh api repos/{owner}/{repo}/issues \
+  --raw-field title="<title>" -F body=@<body file> --jq '.html_url'
+
+gh api repos/{owner}/{repo}/git/refs \
+  --raw-field ref="refs/heads/<branch-name>" \
+  --raw-field sha="$(gh api repos/{owner}/{repo}/git/ref/heads/main --jq '.object.sha')" \
+  --jq '.ref'
+```
 
 Branch naming convention:
 - `anthropic_skill` resource → `feat/skill-resource`
@@ -113,7 +131,7 @@ Each issue description should reference:
 | Step | Strategy |
 |---|---|
 | Fetch API docs pages | One `WebFetch` per page in a single message |
-| Create GitHub issues + branches | All `issue_write` + `create_branch` calls in a single message |
+| Create GitHub issues + branches | All `gh api` issue and branch calls in a single message |
 | Implementation | All issues are independent — can be parallelized across agents |
 
 ## Issue description template

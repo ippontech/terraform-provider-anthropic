@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
+
 	acctest "github.com/ippontech/terraform-provider-anthropic/internal/acctest"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -276,6 +279,127 @@ func TestAccDeploymentResource_basic(t *testing.T) {
 					resource.TestCheckResourceAttr("anthropic_deployment.test", "paused", "false"),
 					resource.TestCheckResourceAttr("anthropic_deployment.test", "status", "active"),
 				),
+			},
+		},
+	})
+}
+
+// The repository is public and the token is fake: the API requires a token
+// for every github_repository and does not check it with GitHub (measured
+// live on 2026-11-24, see CLAUDE.md). The deployment has no schedule, so no
+// session ever tries to clone with it.
+const testAccDeploymentRepositoryURL = "https://github.com/ippontech/terraform-provider-anthropic"
+
+const testAccDeploymentRepositoryFakeToken = "tf-acc-fake-repository-token"
+
+// testAccDeploymentResourceRepositoryConfig returns a deployment that mounts
+// a github_repository. tokenAttributes is the body of the two token
+// attributes, empty for a configuration without them.
+func testAccDeploymentResourceRepositoryConfig(name, tokenAttributes string) string {
+	return fmt.Sprintf(`
+resource "anthropic_agent" "test" {
+  model = "claude-sonnet-4-6"
+  name  = "tf-acc-test-deployment-agent-repository"
+}
+
+resource "anthropic_environment" "test" {
+  name = "tf-acc-test-deployment-environment-repository"
+}
+
+resource "anthropic_deployment" "test" {
+  name           = %[1]q
+  agent_id       = anthropic_agent.test.id
+  environment_id = anthropic_environment.test.id
+
+  initial_events = jsonencode([
+    {
+      type = "user.message"
+      content = [
+        { type = "text", text = "hello" }
+      ]
+    }
+  ])
+
+  resources = jsonencode([
+    { type = "github_repository", url = %[2]q }
+  ])
+%[3]s
+}
+`, name, testAccDeploymentRepositoryURL, tokenAttributes)
+}
+
+func testAccDeploymentRepositoryTokenAttributes(version int) string {
+	return fmt.Sprintf(`
+  repository_authorization_tokens_wo = {
+    %[1]q = %[2]q
+  }
+  repository_authorization_tokens_wo_version = %[3]d
+`, testAccDeploymentRepositoryURL, testAccDeploymentRepositoryFakeToken, version)
+}
+
+// testAccCheckDeploymentStateHoldsNoToken fails when any attribute of an
+// anthropic_deployment in state contains the repository token.
+func testAccCheckDeploymentStateHoldsNoToken(s *terraform.State) error {
+	for _, rs := range s.RootModule().Resources {
+		if rs.Type != "anthropic_deployment" {
+			continue
+		}
+		for name, value := range rs.Primary.Attributes {
+			if strings.Contains(name, testAccDeploymentRepositoryFakeToken) || strings.Contains(value, testAccDeploymentRepositoryFakeToken) {
+				return fmt.Errorf("attribute %q of %s holds the repository token", name, rs.Primary.ID)
+			}
+		}
+	}
+	return nil
+}
+
+// TestAccDeploymentResource_repositoryToken runs the write-only token path
+// against the live API: the token reaches the API on create and on update
+// (which answers 400 without it), never reaches state, and the resources the
+// API returns equal the token-free configuration, so each apply is followed
+// by an empty plan. It would fail the day the API fills checkout or
+// mount_path in its answer. The last step checks, in a real plan, that a
+// change without the tokens is refused before any request.
+func TestAccDeploymentResource_repositoryToken(t *testing.T) {
+	const resourceName = "anthropic_deployment.test"
+	created := testAccDeploymentResourceRepositoryConfig("tf-acc-test-deployment-repository", testAccDeploymentRepositoryTokenAttributes(1))
+	rotated := testAccDeploymentResourceRepositoryConfig("tf-acc-test-deployment-repository-updated", testAccDeploymentRepositoryTokenAttributes(2))
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { acctest.PreCheck(t) },
+		ProtoV6ProviderFactories: acctest.ProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckDeploymentArchived,
+		Steps: []resource.TestStep{
+			{
+				Config: created,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(resourceName, "resources"),
+					resource.TestCheckResourceAttr(resourceName, "repository_authorization_tokens_wo_version", "1"),
+					resource.TestCheckNoResourceAttr(resourceName, "repository_authorization_tokens_wo.%"),
+					testAccCheckDeploymentStateHoldsNoToken,
+				),
+			},
+			{
+				Config:   created,
+				PlanOnly: true,
+			},
+			// Update: a rename and a token rotation, which resends resources.
+			{
+				Config: rotated,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "name", "tf-acc-test-deployment-repository-updated"),
+					resource.TestCheckResourceAttr(resourceName, "repository_authorization_tokens_wo_version", "2"),
+					testAccCheckDeploymentStateHoldsNoToken,
+				),
+			},
+			{
+				Config:   rotated,
+				PlanOnly: true,
+			},
+			{
+				Config:      testAccDeploymentResourceRepositoryConfig("tf-acc-test-deployment-repository-updated", ""),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Missing repository token`),
 			},
 		},
 	})

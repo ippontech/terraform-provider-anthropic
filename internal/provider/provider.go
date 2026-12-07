@@ -185,7 +185,7 @@ func (p *AnthropicProvider) Configure(ctx context.Context, req provider.Configur
 		return
 	}
 	if !data.AWS.IsNull() {
-		cfg, diags := resolveAWS(ctx, data)
+		cfg, diags := configureAWS(ctx, data, assumeRoleTimeout)
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return

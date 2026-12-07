@@ -47,7 +47,7 @@ output "skill_source" {
 
 ### Required
 
-- `files` (List of String) Local file paths to upload for the skill. Must include a `SKILL.md` file at the root of the directory.
+- `files` (List of String) Local file paths to upload for the skill. Must include a `SKILL.md` file at the root of the directory. The directory the paths share is the bundle, and only its regular files are read: a path that is a symbolic link, lies below a symlinked directory of the bundle, or names a special file fails the apply before anything is uploaded, and so does a bundle whose directory, or a directory leading to it from the tree Terraform runs in, is a symbolic link, so that a symbolic link planted in a vendored skill cannot send a file from outside the bundle. Replace such a link with a copy of its target. Hard links are not detected.
 
 ### Optional
 

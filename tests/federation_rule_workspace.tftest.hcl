@@ -26,4 +26,9 @@ run "federation_rule_workspace_plan_validates_schema" {
     condition     = anthropic_federation_rule.gha_deploy.workspace_id == "wrkspc_01HMrPGQfWoZ5LnhFhxuvNsm"
     error_message = "Expected the rule's own binding to stay on wrkspc_01HMrPGQfWoZ5LnhFhxuvNsm."
   }
+
+  assert {
+    condition     = anthropic_federation_rule.gha_deploy.match.claims.repository_id == "123456789" && anthropic_federation_rule.gha_deploy.match.claims.repository_owner_id == "12345678"
+    error_message = "Expected match.claims to pin the repository and owner IDs, which a re-registered owner/repo name does not carry."
+  }
 }
