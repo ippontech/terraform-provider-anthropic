@@ -224,6 +224,30 @@ Three consequences worth knowing:
 
 Remove the rule as part of #192, in `major/2.0.0` — never on its own.
 
+## Temporary holds
+
+Since 2026-12-07 the last rule of `packageRules` turns automerge off for every HashiCorp dependency
+(`matchDepNames` on `hashicorp/...` and `github.com/hashicorp/...`). In practice it adds two cases to the
+ones already reviewed (root `go.mod`, Terraform CLI): the `hashicorp/setup-terraform` action of
+`terraform.yml` and `provider.yml`, and the HashiCorp modules of `tools/go.mod`. A group that holds one
+of these updates (`GitHub Actions`, `Go tools module`) waits for a maintainer with it.
+
+Why: on 2026-12-07 Aikido and SafeDep reported that two HashiCorp bot accounts had pushed
+secret-stealing workflows to twelve `hashicorp` repositories on 2026-12-05, and that release signing
+keys, an Artifactory token, a Terraform Registry sync token and GitHub tokens appear to have left their
+CI. No tampered release had been found at the time, and HashiCorp had confirmed neither the scope nor
+a rotation. Until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a
+release is legitimate.
+
+Before merging a HashiCorp update while the rule is in place, check that the release has a tag, a
+changelog entry and its usual announcement, and prefer a version published before 2026-12-05. For the
+Terraform CLI, compare `TERRAFORM_SHA256` with a copy of the hash recorded by a third party before
+that date when there is one: for v1.17.3 (published 2026-12-02), `devonfw/ide-urls`,
+`cashapp/hermit-packages`, `theohbrothers/docker-terraform` and `VJftw/bazel-rules` committed the hash
+pinned in `testacc.yml` on 2026-12-02 and 2026-12-03.
+
+Remove the rule, and this section, once HashiCorp has confirmed that the credentials are rotated.
+
 ## Release notes
 
 A squash merge makes the PR description the body of the commit on `main`, and semantic-release reads
