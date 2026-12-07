@@ -32,7 +32,7 @@ permissions: {}
 env:
   # renovate: datasource=node-version depName=node
   NODE_VERSION: 26.14.0
-  NODE_SHA256: 518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+  NODE_SHA256: a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c
 
 # Release runs wait for one another, without sharing the push runs' group (see the job below): a
 # manual or retry run started during another release would otherwise run a second live test that
