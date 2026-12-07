@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
+
 	"github.com/ippontech/terraform-provider-anthropic/internal/admin"
 	"github.com/ippontech/terraform-provider-anthropic/internal/platform"
 	"github.com/ippontech/terraform-provider-anthropic/internal/providerdata"
@@ -342,10 +343,7 @@ func (p *AnthropicProvider) Configure(ctx context.Context, req provider.Configur
 		pd.Client = p.sdkClient(true, opts...)
 	}
 	if adminApiKey != "" {
-		pd.AdminClient = admin.NewClient(adminApiKey)
-		if p.baseURL != "" {
-			pd.AdminClient.BaseURL = p.baseURL
-		}
+		pd.AdminClient = p.adminClient(adminApiKey)
 		pd.AdminKeyClient = pd.AdminClient
 	}
 	if authToken != "" {
@@ -505,6 +503,16 @@ func (p *AnthropicProvider) sdkClient(basicAuth bool, explicit ...option.Request
 	client := anthropic.NewClient(append(opts, option.WithBaseURL(p.baseURL))...)
 
 	return &client
+}
+
+// adminClient is admin.NewClient, pointed at the base URL WithBaseURL set, if
+// any (tests only).
+func (p *AnthropicProvider) adminClient(apiKey string) *admin.Client {
+	client := admin.NewClient(apiKey)
+	if p.baseURL != "" {
+		client.BaseURL = p.baseURL
+	}
+	return client
 }
 
 // Resources and DataSources serve the registrations in registry.go, each
