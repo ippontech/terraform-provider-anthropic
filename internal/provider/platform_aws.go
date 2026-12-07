@@ -44,11 +44,17 @@ type awsModel struct {
 	SessionToken types.String `tfsdk:"session_token"`
 	BaseURL      types.String `tfsdk:"base_url"`
 
-	SharedConfigFiles   types.List   `tfsdk:"shared_config_files"`
-	RoleARN             types.String `tfsdk:"role_arn"`
-	RoleSessionName     types.String `tfsdk:"role_session_name"`
-	RoleExternalID      types.String `tfsdk:"role_external_id"`
-	RoleDurationSeconds types.Int64  `tfsdk:"role_duration_seconds"`
+	SharedConfigFiles types.List   `tfsdk:"shared_config_files"`
+	AssumeRole        types.Object `tfsdk:"assume_role"`
+}
+
+// awsAssumeRoleModel is the assume_role object of the aws block, named after
+// the AWS provider's assume_role.
+type awsAssumeRoleModel struct {
+	RoleARN     types.String `tfsdk:"role_arn"`
+	SessionName types.String `tfsdk:"session_name"`
+	ExternalID  types.String `tfsdk:"external_id"`
+	Duration    types.String `tfsdk:"duration"`
 }
 
 // awsRole is the role to assume on top of the resolved AWS credentials.
@@ -58,8 +64,8 @@ type awsRole struct {
 }
 
 // awsSource says how the credentials are resolved when the block sets
-// shared_config_files or role_arn: by this provider, to static credentials the
-// SDK client then signs with, instead of by the SDK client's own chain.
+// shared_config_files or assume_role: by this provider, to static credentials
+// the SDK client then signs with, instead of by the SDK client's own chain.
 type awsSource struct {
 	region      string
 	configFiles []string
@@ -69,8 +75,8 @@ type awsSource struct {
 const (
 	defaultRoleSessionName = "terraform-provider-anthropic"
 	// The maximum session duration of a role is 1 to 12 hours; the API
-	// accepts 15 minutes at least. The default is long enough for a plan and
-	// an apply, because static credentials are not refreshed.
+	// accepts 15 minutes at least. The default is the most AWS allows a
+	// chained role, since static credentials are not refreshed.
 	defaultRoleDuration = time.Hour
 	minRoleDuration     = 15 * time.Minute
 	maxRoleDuration     = 12 * time.Hour
@@ -82,7 +88,7 @@ const (
 	minCredentialLifetime = 5 * time.Minute
 )
 
-// assumeRoleTimeout bounds the AssumeRole call of role_arn, a var for tests.
+// assumeRoleTimeout bounds the AssumeRole call of assume_role, a var for tests.
 var assumeRoleTimeout = 2 * time.Minute
 
 func awsSchema() schema.SingleNestedAttribute {
@@ -154,27 +160,34 @@ func awsSchema() schema.SingleNestedAttribute {
 					"less than 5 minutes are left, and a profile that assumes a role should set duration_seconds (the AWS " +
 					"SDK otherwise asks for 15 minutes). Conflicts with api_key and access_key.",
 			},
-			"role_arn": schema.StringAttribute{
+			"assume_role": schema.SingleNestedAttribute{
 				Optional: true,
-				Description: "ARN of an IAM role to assume with the credentials resolved from profile, access_key/secret_key, " +
-					"shared_config_files or the AWS default chain, as the AWS provider's assume_role does. Requests are then signed with the " +
-					"role's temporary credentials. Use it when the identity the run starts with (for instance an HCP " +
-					"Terraform workload identity role) is not the account that holds the workspace. Conflicts with api_key. " +
-					"The credentials are not refreshed.",
-			},
-			"role_session_name": schema.StringAttribute{
-				Optional:    true,
-				Description: "Session name of the assumed role, shown in CloudTrail. Defaults to terraform-provider-anthropic. Requires role_arn.",
-			},
-			"role_external_id": schema.StringAttribute{
-				Optional:    true,
-				Description: "External ID required by the trust policy of the assumed role. Requires role_arn.",
-			},
-			"role_duration_seconds": schema.Int64Attribute{
-				Optional: true,
-				Description: "Duration of the assumed role's session, from 900 to 43200 seconds and within the maximum " +
-					"session duration of the role. Defaults to 3600. AWS limits a role assumed from another role's " +
-					"credentials (role chaining) to one hour, whatever the role allows. Requires role_arn.",
+				Description: "IAM role to assume with the credentials resolved from profile, access_key/secret_key, " +
+					"shared_config_files or the AWS default chain, as the AWS provider's assume_role does. Requests are then " +
+					"signed with the role's temporary credentials. Use it when the identity the run starts with (for " +
+					"instance an HCP Terraform workload identity role) is not in the account that holds the workspace. " +
+					"Conflicts with api_key. The credentials are not refreshed.",
+				Attributes: map[string]schema.Attribute{
+					"role_arn": schema.StringAttribute{
+						Required:    true,
+						Description: "ARN of the IAM role to assume, arn:<partition>:iam::<account-id>:role/<name>.",
+					},
+					"session_name": schema.StringAttribute{
+						Optional: true,
+						Description: "Session name of the assumed role, shown in CloudTrail, 2 to 64 characters. Defaults " +
+							"to " + defaultRoleSessionName + ".",
+					},
+					"external_id": schema.StringAttribute{
+						Optional:    true,
+						Description: "External ID required by the trust policy of the role.",
+					},
+					"duration": schema.StringAttribute{
+						Optional: true,
+						Description: "Duration of the role session, as a duration string such as \"1h\" or \"45m\", from " +
+							"15m to 12h and within the maximum session duration of the role. Defaults to 1h. AWS limits a " +
+							"role assumed from another role's credentials (role chaining) to one hour, whatever the role allows.",
+					},
+				},
 			},
 			"base_url": schema.StringAttribute{
 				Optional: true,
@@ -188,7 +201,7 @@ func awsSchema() schema.SingleNestedAttribute {
 
 // configureAWS returns the SDK's client configuration of an alias whose aws
 // block is set: resolveAWS's checks, then, when the block names
-// shared_config_files or role_arn, the credentials this provider resolves
+// shared_config_files or assume_role, the credentials this provider resolves
 // itself, with the error on the attribute behind the failing stage.
 func configureAWS(ctx context.Context, data AnthropicProviderModel) (*anthropicaws.ClientConfig, diag.Diagnostics) {
 	cfg, source, diags := resolveAWS(ctx, data)
@@ -196,18 +209,18 @@ func configureAWS(ctx context.Context, data AnthropicProviderModel) (*anthropica
 		return cfg, diags
 	}
 	if err := resolveAWSCredentials(ctx, cfg, *source); err != nil {
-		summary, attribute := "Unable to Resolve AWS Credentials", "shared_config_files"
+		summary, attribute := "Unable to Resolve AWS Credentials", path.Root("aws").AtName("shared_config_files")
 		if source.role != nil {
-			summary, attribute = "Unable to Assume Role", "role_arn"
+			summary, attribute = "Unable to Assume Role", path.Root("aws").AtName("assume_role").AtName("role_arn")
 		}
-		diags.AddAttributeError(path.Root("aws").AtName(attribute), summary, err.Error())
+		diags.AddAttributeError(attribute, summary, err.Error())
 	}
 	return cfg, diags
 }
 
 // resolveAWS checks the configuration of a provider alias whose aws block is
 // set and returns the SDK's client configuration for it, and, when the block
-// names shared_config_files or role_arn, how this provider resolves the
+// names shared_config_files or assume_role, how this provider resolves the
 // credentials itself. data.WorkspaceID is known: Configure rejects an unknown
 // one first.
 func resolveAWS(ctx context.Context, data AnthropicProviderModel) (*anthropicaws.ClientConfig, *awsSource, diag.Diagnostics) {
@@ -235,7 +248,7 @@ func resolveAWS(ctx context.Context, data AnthropicProviderModel) (*anthropicaws
 
 	sources := checkAWSCredentialSources(m, &diags)
 	configFiles := readSharedConfigFiles(ctx, m, &diags)
-	role := resolveAWSRole(m, &diags)
+	role := resolveAWSRole(ctx, m, &diags)
 	workspaceID := resolveAWSWorkspace(data, &diags)
 
 	// ANTHROPIC_AWS_API_KEY fills api_key only when the block sets no
@@ -312,10 +325,7 @@ func checkAWSUnknown(m awsModel) diag.Diagnostics {
 		{"secret_key", m.SecretKey.IsUnknown()},
 		{"session_token", m.SessionToken.IsUnknown()},
 		{"base_url", m.BaseURL.IsUnknown()},
-		{"role_arn", m.RoleARN.IsUnknown()},
-		{"role_session_name", m.RoleSessionName.IsUnknown()},
-		{"role_external_id", m.RoleExternalID.IsUnknown()},
-		{"role_duration_seconds", m.RoleDurationSeconds.IsUnknown()},
+		{"assume_role", m.AssumeRole.IsUnknown()},
 		{"shared_config_files", m.SharedConfigFiles.IsUnknown()},
 	} {
 		if a.unknown {
@@ -408,50 +418,74 @@ func checkSharedConfigFile(p string) (string, error) {
 	return p, nil
 }
 
-// resolveAWSRole checks the role_* attributes and returns the role to assume,
-// or nil without role_arn.
-func resolveAWSRole(m awsModel, diags *diag.Diagnostics) *awsRole {
-	roleARN := m.RoleARN.ValueString()
-	if roleARN == "" {
-		for _, a := range []struct {
-			name string
-			set  bool
-		}{
-			{"role_session_name", m.RoleSessionName.ValueString() != ""},
-			{"role_external_id", m.RoleExternalID.ValueString() != ""},
-			{"role_duration_seconds", !m.RoleDurationSeconds.IsNull()},
-		} {
-			if a.set {
-				diags.AddAttributeError(path.Root("aws").AtName(a.name), "Missing Role",
-					fmt.Sprintf("aws.%s is only used with aws.role_arn.", a.name))
-			}
-		}
+// resolveAWSRole checks the assume_role object and returns the role to
+// assume, or nil without it.
+func resolveAWSRole(ctx context.Context, m awsModel, diags *diag.Diagnostics) *awsRole {
+	if m.AssumeRole.IsNull() || m.AssumeRole.IsUnknown() {
 		return nil
 	}
+	var a awsAssumeRoleModel
+	if d := m.AssumeRole.As(ctx, &a, basetypes.ObjectAsOptions{}); d.HasError() {
+		diags.Append(d...)
+		return nil
+	}
+	if !checkAssumeRoleKnown(a, diags) {
+		return nil
+	}
+	attribute := path.Root("aws").AtName("assume_role")
 	if m.APIKey.ValueString() != "" {
-		diags.AddAttributeError(path.Root("aws").AtName("role_arn"), "Conflicting AWS Credentials",
-			"aws.role_arn assumes a role with AWS credentials and cannot be combined with aws.api_key.")
+		diags.AddAttributeError(attribute, "Conflicting AWS Credentials",
+			"aws.assume_role assumes a role with AWS credentials and cannot be combined with aws.api_key.")
 	}
-	sessionName := m.RoleSessionName.ValueString()
-	if sessionName == "" {
-		sessionName = defaultRoleSessionName
-	} else if n := len(sessionName); n < 2 || n > 64 {
-		diags.AddAttributeError(path.Root("aws").AtName("role_session_name"), "Invalid Role Session Name",
-			"aws.role_session_name must be between 2 and 64 characters.")
+	role := &awsRole{
+		arn:         a.RoleARN.ValueString(),
+		sessionName: defaultRoleSessionName,
+		externalID:  a.ExternalID.ValueString(),
+		duration:    roleDuration(a.Duration, diags),
 	}
-	duration := defaultRoleDuration
-	if !m.RoleDurationSeconds.IsNull() && !m.RoleDurationSeconds.IsUnknown() {
-		// The seconds are checked, not the time.Duration: a huge value
-		// overflows the nanoseconds and can wrap into the range.
-		seconds := m.RoleDurationSeconds.ValueInt64()
-		if seconds < int64(minRoleDuration/time.Second) || seconds > int64(maxRoleDuration/time.Second) {
-			diags.AddAttributeError(path.Root("aws").AtName("role_duration_seconds"), "Invalid Role Duration",
-				"aws.role_duration_seconds must be between 900 and 43200 seconds.")
-		} else {
-			duration = time.Duration(seconds) * time.Second
+	if !a.SessionName.IsNull() {
+		role.sessionName = a.SessionName.ValueString()
+		if n := len(role.sessionName); n < 2 || n > 64 {
+			diags.AddAttributeError(attribute.AtName("session_name"), "Invalid Role Session Name",
+				"aws.assume_role.session_name must be between 2 and 64 characters.")
 		}
 	}
-	return &awsRole{arn: roleARN, sessionName: sessionName, externalID: m.RoleExternalID.ValueString(), duration: duration}
+	return role
+}
+
+// checkAssumeRoleKnown reports each attribute of assume_role unknown at plan
+// time, for the reason checkAWSUnknown gives, and says whether all are known.
+func checkAssumeRoleKnown(a awsAssumeRoleModel, diags *diag.Diagnostics) bool {
+	known := true
+	for _, v := range []struct {
+		name  string
+		value attr.Value
+	}{
+		{"role_arn", a.RoleARN}, {"session_name", a.SessionName}, {"external_id", a.ExternalID}, {"duration", a.Duration},
+	} {
+		if v.value.IsUnknown() {
+			known = false
+			diags.AddAttributeError(path.Root("aws").AtName("assume_role").AtName(v.name), "Unknown AWS Configuration",
+				fmt.Sprintf("aws.assume_role.%s depends on a value that is not known until apply. Provider configuration must be known at plan time.", v.name))
+		}
+	}
+	return known
+}
+
+// roleDuration parses assume_role.duration, defaultRoleDuration when unset.
+// time.ParseDuration refuses a value that overflows a time.Duration, so the
+// range check sees the real value.
+func roleDuration(v types.String, diags *diag.Diagnostics) time.Duration {
+	if v.IsNull() {
+		return defaultRoleDuration
+	}
+	d, err := time.ParseDuration(v.ValueString())
+	if err != nil || d < minRoleDuration || d > maxRoleDuration {
+		diags.AddAttributeError(path.Root("aws").AtName("assume_role").AtName("duration"), "Invalid Role Duration", fmt.Sprintf(
+			"aws.assume_role.duration must be a duration from 15m to 12h, such as \"1h\" or \"45m\", got %q.", v.ValueString()))
+		return defaultRoleDuration
+	}
+	return d
 }
 
 // resolveAWSWorkspace returns the workspace the gateway needs as a header on
@@ -497,12 +531,12 @@ func checkAWSRegion(m awsModel, apiKey string, diags *diag.Diagnostics) string {
 
 // resolveAWSCredentials replaces the credentials of cfg with static ones that
 // this provider resolves itself, when the block names shared_config_files or
-// role_arn: from the files, a profile, access_key/secret_key or the AWS default
-// chain, then, with role_arn, from the role assumed with them, as the AWS
-// provider's assume_role does. The SDK client takes static credentials and does
-// not refresh them, so credentials about to expire are refused. A role assumed
-// from another role's credentials lasts at most an hour, whatever
-// role_duration_seconds says. The STS endpoint follows the SDK's own
+// assume_role: from the files, a profile, access_key/secret_key or the AWS
+// default chain, then, with assume_role, from the role assumed with them, as
+// the AWS provider's assume_role does. The SDK client takes static credentials
+// and does not refresh them, so credentials about to expire are refused. A
+// role assumed from another role's credentials lasts at most an hour,
+// whatever assume_role.duration says. The STS endpoint follows the SDK's own
 // AWS_ENDPOINT_URL_STS.
 func resolveAWSCredentials(ctx context.Context, cfg *anthropicaws.ClientConfig, src awsSource) error {
 	base, err := awsconfig.LoadDefaultConfig(ctx, awsLoadOptions(cfg, src)...)
@@ -588,7 +622,7 @@ func checkCredentialLifetime(creds awssdk.Credentials, now time.Time) error {
 		return nil
 	}
 	return fmt.Errorf("the AWS credentials expire at %s, in less than 5 minutes, and are not refreshed during the run: "+
-		"refresh the login, or raise duration_seconds of the profile's role (role_duration_seconds with role_arn)",
+		"refresh the login, or raise duration_seconds of the profile's role (assume_role.duration with assume_role)",
 		creds.Expires.UTC().Format(time.RFC3339))
 }
 
