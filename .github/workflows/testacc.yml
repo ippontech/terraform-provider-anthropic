@@ -108,8 +108,8 @@ jobs:
       - name: Install Terraform
         env:
           # renovate: datasource=github-releases depName=hashicorp/terraform
-          TERRAFORM_VERSION: v1.17.1
-          TERRAFORM_SHA256: 4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+          TERRAFORM_VERSION: v1.17.3
+          TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
         run: |
           set -euo pipefail
           version="${TERRAFORM_VERSION#v}"
@@ -188,8 +188,8 @@ jobs:
       - name: Install Terraform
         env:
           # renovate: datasource=github-releases depName=hashicorp/terraform
-          TERRAFORM_VERSION: v1.17.1
-          TERRAFORM_SHA256: 4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+          TERRAFORM_VERSION: v1.17.3
+          TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
         run: |
           set -euo pipefail
           version="${TERRAFORM_VERSION#v}"
