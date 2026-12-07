@@ -109,6 +109,9 @@ const (
 	defaultRoleDuration = time.Hour
 	minRoleDuration     = 15 * time.Minute
 	maxRoleDuration     = 12 * time.Hour
+	// maxChainedRoleDuration is the longest session AWS grants a role assumed
+	// from another role's credentials; it refuses a longer request.
+	maxChainedRoleDuration = time.Hour
 
 	// minCredentialLifetime is the least lifetime credentials resolved by this
 	// provider must have left, since the SDK client never refreshes them. Well
@@ -200,7 +203,7 @@ func awsSchema() schema.SingleNestedAttribute {
 					"container credentials or the EC2 instance metadata service. The list must name at least one file, and " +
 					"each file must exist and be readable; a leading ~/ (or ~\\ on Windows) is the home directory. With HCP " +
 					"Terraform dynamic credentials, pass the shared_config_file path of the tfc_aws_dynamic_credentials " +
-					"variable, which is how HashiCorp documents handing them to additional provider configurations. The " +
+					"variable, which HashiCorp documents for additional provider configurations. The " +
 					"credentials are resolved once and not refreshed: an apply must finish within their lifetime, " +
 					"Configure fails when less than 5 minutes are left, and a profile that assumes a role should set " +
 					"duration_seconds (the AWS SDK otherwise asks for 15 minutes). Conflicts with api_key and access_key.",
@@ -213,7 +216,8 @@ func awsSchema() schema.SingleNestedAttribute {
 					"instance an HCP Terraform workload identity role) is not in the account that holds the workspace. " +
 					"Conflicts with api_key. The role's credentials are resolved once and not refreshed: an apply must " +
 					"finish within duration, and within one hour when the starting credentials are themselves a role's " +
-					"(role chaining), which AWS caps at one hour; a longer apply fails mid-run with an expired token.",
+					"(role chaining), which AWS caps at one hour, refusing a longer duration; a longer apply fails mid-run " +
+					"with an expired token.",
 				Attributes: map[string]schema.Attribute{
 					"role_arn": schema.StringAttribute{
 						Required:    true,
@@ -231,8 +235,9 @@ func awsSchema() schema.SingleNestedAttribute {
 					"duration": schema.StringAttribute{
 						Optional: true,
 						Description: "Duration of the role session, as a duration string such as \"1h\" or \"45m\", from " +
-							"15m to 12h and within the maximum session duration of the role. Defaults to 1h. AWS limits a " +
-							"role assumed from another role's credentials (role chaining) to one hour, whatever the role allows.",
+							"15m to 12h and within the maximum session duration of the role. Defaults to 1h. AWS refuses a " +
+							"duration over 1h for a role assumed from another role's credentials (role chaining), whatever " +
+							"the role allows: the assume role call then fails.",
 					},
 				},
 			},
@@ -626,14 +631,14 @@ func checkAWSRegion(m awsModel, apiKey string, diags *diag.Diagnostics) string {
 // default chain, then, with assume_role, from the role assumed with them
 // within assumeRoleTimeout, as the AWS provider's assume_role does. The SDK
 // client takes static credentials and does not refresh them, so credentials
-// about to expire are refused. A role assumed from another role's credentials
-// lasts at most an hour, whatever assume_role.duration says. The STS endpoint
+// about to expire are refused. AWS refuses an assume_role.duration over an
+// hour for a role assumed from another role's credentials. The STS endpoint
 // follows the SDK's own AWS_ENDPOINT_URL_STS. An error is an
 // *awsCredentialError naming the stage that failed.
 func resolveAWSCredentials(ctx context.Context, cfg *anthropicaws.ClientConfig, src awsSource, assumeRoleTimeout time.Duration) error {
 	base, err := awsconfig.LoadDefaultConfig(ctx, awsLoadOptions(cfg, src)...)
 	if err != nil {
-		return &awsCredentialError{awsStageStartingCredentials, fmt.Errorf("load the AWS configuration: %w", err)}
+		return &awsCredentialError{awsStageStartingCredentials, fmt.Errorf("load the AWS configuration: %w", ambientProfileHint(err, cfg, src))}
 	}
 	// Not bounded: credential_process or an SSO login may wait on a person.
 	// base.Credentials caches them, so AssumeRole below signs without
@@ -644,8 +649,9 @@ func resolveAWSCredentials(ctx context.Context, cfg *anthropicaws.ClientConfig, 
 	}
 	stage, hint := awsStageStartingCredentials, "refresh the login, or raise duration_seconds of the profile's role"
 	if src.role != nil {
+		starting := creds
 		if creds, err = assumeAWSRole(ctx, base, *src.role, assumeRoleTimeout); err != nil {
-			return &awsCredentialError{awsStageAssumeRole, err}
+			return &awsCredentialError{awsStageAssumeRole, chainedDurationHint(err, starting, *src.role)}
 		}
 		stage, hint = awsStageRoleCredentials, "raise aws.assume_role.duration"
 	}
@@ -657,6 +663,31 @@ func resolveAWSCredentials(ctx context.Context, cfg *anthropicaws.ClientConfig, 
 	cfg.AWSSecretAccessKey = creds.SecretAccessKey
 	cfg.AWSSessionToken = creds.SessionToken
 	return nil
+}
+
+// ambientProfileHint names AWS_PROFILE in a missing-profile error the block
+// did not ask for: the AWS SDK requires the profile of that variable to exist
+// even when the starting credentials are access_key and secret_key, and its
+// own message names neither.
+func ambientProfileHint(err error, cfg *anthropicaws.ClientConfig, src awsSource) error {
+	if _, ok := errors.AsType[awsconfig.SharedConfigProfileNotExistError](err); !ok ||
+		cfg.AWSProfile != "" || len(src.configFiles) > 0 || os.Getenv("AWS_PROFILE") == "" {
+		return err
+	}
+	return fmt.Errorf("%w. The AWS_PROFILE environment variable names that profile, and the AWS SDK requires it to "+
+		"exist even when the block sets access_key: define the profile, or unset AWS_PROFILE for this run", err)
+}
+
+// chainedDurationHint explains an AssumeRole failure that role chaining may
+// cause: AWS refuses a duration over maxChainedRoleDuration when the starting
+// credentials are a role's, which temporary ones (a session token) may be.
+// AWS's message names the duration but not the reason.
+func chainedDurationHint(err error, starting awssdk.Credentials, role awsRole) error {
+	if starting.SessionToken == "" || role.duration <= maxChainedRoleDuration {
+		return err
+	}
+	return fmt.Errorf("%w. The starting credentials are temporary: if they are a role's (role chaining), AWS "+
+		"refuses a duration over 1h, so lower aws.assume_role.duration", err)
 }
 
 // awsLoadOptions returns the AWS SDK options of resolveAWSCredentials. With
