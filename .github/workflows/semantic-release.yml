@@ -31,8 +31,8 @@ permissions: {}
 # anyway fails the next run at "Install Node.js", before the App token is minted).
 env:
   # renovate: datasource=node-version depName=node
-  NODE_VERSION: 26.13.1
-  NODE_SHA256: 518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+  NODE_VERSION: 26.14.0
+  NODE_SHA256: a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c
 
 # Release runs wait for one another, without sharing the push runs' group (see the job below): a
 # manual or retry run started during another release would otherwise run a second live test that
@@ -68,7 +68,7 @@ jobs:
     steps:
       # nodejs.org: the Node.js release archive, installed by the "Install Node.js" step below.
       - name: Harden runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -175,7 +175,7 @@ jobs:
     steps:
       # nodejs.org: the Node.js release archive, installed by the "Install Node.js" step below.
       - name: Harden runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -212,7 +212,7 @@ jobs:
       # runs while packages are installed can read it, and checkout did not persist it in git config.
       - name: Generate app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.SEMREL_APP_ID }}
           private-key: ${{ secrets.SEMREL_APP_PRIVATE_KEY }}
