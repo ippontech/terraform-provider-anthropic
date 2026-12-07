@@ -97,33 +97,104 @@ func TestMultipartUpload_RejectsDirectoryAsFile(t *testing.T) {
 	}
 }
 
-// Directories above the bundle may be links (a symlinked module directory,
-// /tmp on macOS): only the bundle directory and what lies below it are checked.
-func TestMultipartUpload_AcceptsBundleBelowALinkedAncestor(t *testing.T) {
-	outer := t.TempDir()
-	writeFile(t, outer, "real/bundle/SKILL.md", "content")
-	writeFile(t, outer, "real/bundle/sub/a.md", "a")
-	symlink(t, filepath.Join(outer, "real"), filepath.Join(outer, "linked"))
-	root := filepath.Join(outer, "linked", "bundle")
-
-	var got []string
-	_, err := MultipartUpload(context.Background(),
-		[]string{filepath.Join(root, "SKILL.md"), filepath.Join(root, "sub", "a.md")}, root, "myskill",
-		func(files []io.Reader) (string, error) {
-			for _, f := range files {
-				b, err := io.ReadAll(f)
-				if err != nil {
-					return "", err
-				}
-				got = append(got, string(b))
-			}
-			return "ok", nil
-		})
+// A link planted above the skill directory inside a vendored tree
+// (vendor/repo/skills -> elsewhere) is followed by a plain open: every
+// directory between the working directory's tree and the bundle is checked.
+func TestMultipartUpload_RejectsLinkedDirectoryAboveTheBundle(t *testing.T) {
+	outer, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("MultipartUpload: %v", err)
+		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if len(got) != 2 || got[0] != "content" || got[1] != "a" {
-		t.Errorf("contents = %q, want [content a]", got)
+	writeFile(t, outer, "elsewhere/ssh/SKILL.md", "s")
+	writeFile(t, outer, "elsewhere/ssh/key", "top secret")
+	if err := os.MkdirAll(filepath.Join(outer, "work", "vendor", "repo"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	symlink(t, filepath.Join(outer, "elsewhere"), filepath.Join(outer, "work", "vendor", "repo", "skills"))
+	t.Chdir(filepath.Join(outer, "work"))
+
+	for _, root := range []string{
+		filepath.Join("vendor", "repo", "skills", "ssh"),
+		filepath.Join(outer, "work", "vendor", "repo", "skills", "ssh"),
+	} {
+		err := uploadRefused(t, []string{filepath.Join(root, "SKILL.md"), filepath.Join(root, "key")}, root)
+		if !strings.Contains(err.Error(), "symbolic link") || !strings.Contains(err.Error(), filepath.Join("vendor", "repo", "skills")) {
+			t.Errorf("%s: error = %v, want it to name the linked directory", root, err)
+		}
+	}
+}
+
+// The same holds for a bundle beside the working directory, reached with "..".
+func TestMultipartUpload_RejectsLinkedDirectoryBesideTheWorkingDirectory(t *testing.T) {
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	writeFile(t, outer, "elsewhere/ssh/SKILL.md", "s")
+	writeFile(t, outer, "real/x/SKILL.md", "content")
+	if err := os.MkdirAll(filepath.Join(outer, "env"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	symlink(t, filepath.Join(outer, "elsewhere"), filepath.Join(outer, "skills"))
+	t.Chdir(filepath.Join(outer, "env"))
+
+	root := filepath.Join("..", "skills", "ssh")
+	err = uploadRefused(t, []string{filepath.Join(root, "SKILL.md")}, root)
+	if !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("error = %v, want a symbolic link error", err)
+	}
+
+	// A plain directory beside the working directory still uploads.
+	root = filepath.Join("..", "real", "x")
+	got, err := MultipartUpload(context.Background(), []string{filepath.Join(root, "SKILL.md")}, root, "myskill",
+		func(files []io.Reader) (string, error) {
+			b, err := io.ReadAll(files[0])
+			return string(b), err
+		})
+	if err != nil || got != "content" {
+		t.Errorf("upload beside the working directory = %q, %v, want content", got, err)
+	}
+}
+
+// A bundle that is the working directory itself ("SKILL.md" listed bare) has
+// nothing above it to check.
+func TestMultipartUpload_AcceptsBundleAtTheWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "SKILL.md", "content")
+	t.Chdir(dir)
+
+	got, err := MultipartUpload(context.Background(), []string{"SKILL.md"}, ".", "myskill",
+		func(files []io.Reader) (string, error) {
+			b, err := io.ReadAll(files[0])
+			return string(b), err
+		})
+	if err != nil || got != "content" {
+		t.Errorf("upload = %q, %v, want content", got, err)
+	}
+}
+
+func TestCheckedSpan(t *testing.T) {
+	abs := func(parts ...string) string {
+		return string(filepath.Separator) + filepath.Join(parts...)
+	}
+	for _, tc := range []struct {
+		name, cwd, root string
+		anchor          string
+		below           []string
+	}{
+		{"under the working directory", abs("w", "proj"), filepath.Join("modules", "x", "skill"), abs("w", "proj"), []string{"modules", "x", "skill"}},
+		{"absolute, under the working directory", abs("w", "proj"), abs("w", "proj", "skill"), abs("w", "proj"), []string{"skill"}},
+		{"beside the working directory", abs("w", "proj", "env"), filepath.Join("..", "vendor", "repo", "skills", "x"), abs("w", "proj"), []string{"vendor", "repo", "skills", "x"}},
+		{"the working directory", abs("w", "proj"), ".", abs("w", "proj"), nil},
+		{"a parent of the working directory", abs("w", "proj"), "..", abs("w"), nil},
+		{"nothing shared but the root", abs("home", "u", "proj"), abs("tmp", "skills", "x"), abs("tmp", "skills"), []string{"x"}},
+		{"unknown working directory", "", filepath.Join("vendor", "x"), "vendor", []string{"x"}},
+		{"unknown working directory, bare", "", ".", ".", nil},
+	} {
+		anchor, below := checkedSpan(tc.cwd, tc.root)
+		if anchor != tc.anchor || strings.Join(below, "|") != strings.Join(tc.below, "|") {
+			t.Errorf("%s: checkedSpan(%q, %q) = %q, %q, want %q, %q", tc.name, tc.cwd, tc.root, anchor, below, tc.anchor, tc.below)
+		}
 	}
 }
 

@@ -60,9 +60,9 @@ var backoff = func(attempt int) time.Duration {
 // upload body and must match the `name` field of the bundle's SKILL.md
 // frontmatter.
 //
-// Only regular files of bundleRoot are read: a symbolic link (bundleRoot
-// itself included), a path below a symlinked directory and a special file
-// are errors, checked again on every attempt (openFiles).
+// Only regular files of bundleRoot are read: a symbolic link (at bundleRoot
+// or a directory leading to it included), a path below a symlinked directory
+// and a special file are errors, checked again on every attempt (openFiles).
 //
 // File-open errors and non-5xx API errors are returned immediately without
 // retrying.
@@ -105,10 +105,9 @@ func MultipartUpload[T any](ctx context.Context, filePaths []string, bundleRoot,
 // directories: a symbolic link, a path below a symlinked directory, and a
 // special file (FIFO, device, socket) fail the upload before any request is
 // sent, instead of sending the bytes of a file outside the bundle under an
-// in-bundle name. bundleRoot itself must be a plain directory too, since a
-// vendored skill whose own directory is a link would otherwise be followed;
-// only its ancestors may be links (a symlinked module directory, /tmp on
-// macOS).
+// in-bundle name. bundleRoot itself must be a plain directory reached through
+// plain directories too (openBundleRoot), since a link planted at or above a
+// vendored skill's directory would otherwise be followed.
 //
 // Limit: a hard link is a regular file like any other, so a bundle that holds
 // a hard link to a file outside it still uploads that file's bytes. Git does
@@ -156,20 +155,53 @@ func openFiles(filePaths []string, bundleRoot, dirName string) ([]io.Reader, []*
 	return files, opened, nil
 }
 
-// openBundleRoot opens bundleRoot as an os.Root when it is a plain directory.
-// A symbolic link (or a Windows junction) as the bundle directory itself is
-// refused: os.OpenRoot would follow it, and every file of the directory it
-// points at would then pass the checks made below the root. The directory
-// that is opened must be the one Lstat saw, so a swap in between is refused.
+// openBundleRoot opens bundleRoot as an os.Root when it is a plain directory
+// reached through plain directories.
+//
+// A vendored skill can plant a link at its own directory or at any directory
+// above it inside the vendored tree (vendor/repo/skills -> /etc), and
+// os.OpenRoot would follow it: every file of the directory it leads to would
+// then pass the checks made below the root. The provider only sees paths, so
+// it cannot tell where a vendored tree starts. It therefore refuses a link in
+// every directory between the bundle and the deepest directory the bundle
+// shares with the working directory (checkedSpan), which covers a bundle
+// anywhere in the tree Terraform runs in. A Windows junction is refused like
+// a link.
+//
+// The walk goes through an os.Root on that shared directory, so a directory
+// swapped for a link while it runs cannot lead outside it, and the directory
+// that is opened must be the one the walk saw.
 func openBundleRoot(bundleRoot string) (*os.Root, error) {
-	listed, err := os.Lstat(bundleRoot)
+	anchor, below := checkedSpan(workingDirectory(), bundleRoot)
+	if len(below) == 0 {
+		root, err := os.OpenRoot(anchor)
+		if err != nil {
+			return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+		}
+		return root, nil
+	}
+
+	from, err := os.OpenRoot(anchor)
 	if err != nil {
 		return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
 	}
-	if !listed.IsDir() {
-		return nil, fmt.Errorf("bundle directory %q is a symbolic link or not a directory: %s; %s", bundleRoot, onlyPlainFiles, replaceLink)
+	defer func() { _ = from.Close() }()
+
+	var listed os.FileInfo
+	for i := range below {
+		sub := filepath.Join(below[:i+1]...)
+		info, err := from.Lstat(sub)
+		if err != nil {
+			return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("bundle directory %q cannot be used: %q is a symbolic link or not a directory: %s; %s",
+				bundleRoot, filepath.Join(anchor, sub), onlyPlainFiles, replaceLink)
+		}
+		listed = info
 	}
-	root, err := os.OpenRoot(bundleRoot)
+
+	root, err := from.OpenRoot(filepath.Join(below...))
 	if err != nil {
 		return nil, fmt.Errorf("unable to open bundle root %q: %w", bundleRoot, err)
 	}
@@ -183,6 +215,80 @@ func openBundleRoot(bundleRoot string) (*os.Root, error) {
 		return nil, fmt.Errorf("bundle directory %q changed while it was being opened: %s", bundleRoot, onlyPlainFiles)
 	}
 	return root, nil
+}
+
+// workingDirectory returns the working directory with its links resolved, or
+// "" when it cannot be read. The resolved form is the one the kernel applies
+// a relative path to.
+func workingDirectory() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return ""
+	}
+	return resolved
+}
+
+// checkedSpan returns the directory the link check of a bundle directory
+// starts from (anchor) and the directories to check below it, the last one
+// being the bundle directory.
+//
+// The anchor is the deepest directory bundleRoot shares with cwd: everything
+// below it is checked, whether the bundle sits under the working directory
+// (modules/x/skill) or beside it (../vendor/repo/skills/x). Directories above
+// the anchor also lead to the working directory, so they are the operator's
+// own layout (a symlinked home, /tmp on macOS) and may be links. When the two
+// share nothing but the volume root, or cwd is unknown, only the bundle
+// directory itself is checked: its parents are then outside anything the
+// provider can relate to the configuration. A bundle that is the working
+// directory, or one of its parents, has nothing to check.
+func checkedSpan(cwd, bundleRoot string) (anchor string, below []string) {
+	target := bundleRoot
+	if !filepath.IsAbs(target) {
+		if cwd == "" {
+			return bundleDirectoryOnly(filepath.Clean(target))
+		}
+		target = filepath.Join(cwd, target)
+	}
+	target = filepath.Clean(target)
+	if cwd == "" {
+		return bundleDirectoryOnly(target)
+	}
+	rel, err := filepath.Rel(cwd, target)
+	if err != nil {
+		// Another Windows volume.
+		return bundleDirectoryOnly(target)
+	}
+	if rel == "." {
+		return target, nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	up := 0
+	for up < len(parts) && parts[up] == ".." {
+		up++
+	}
+	if up == len(parts) {
+		return target, nil
+	}
+	anchor = cwd
+	for range up {
+		anchor = filepath.Dir(anchor)
+	}
+	if filepath.Dir(anchor) == anchor {
+		return bundleDirectoryOnly(target)
+	}
+	return anchor, parts[up:]
+}
+
+// bundleDirectoryOnly is the span that checks target and nothing above it.
+func bundleDirectoryOnly(target string) (anchor string, below []string) {
+	if filepath.Dir(target) == target || target == "." {
+		return target, nil
+	}
+	return filepath.Dir(target), []string{filepath.Base(target)}
 }
 
 // openBundleFile opens rel, a local path within root, when every directory on
