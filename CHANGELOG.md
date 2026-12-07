@@ -1,3 +1,16 @@
+## [1.96.1](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.96.0...v1.96.1) (2026-12-07)
+
+### 🐛 Bug Fixes
+
+* **agent:** restore multiagent reference versions pinned outside Terraform ([#619](https://github.com/ippontech/terraform-provider-anthropic/issues/619)) ([d073a9f](https://github.com/ippontech/terraform-provider-anthropic/commit/d073a9fff9dc4b4cf5b0c66a04ef55374608cbd3))
+* **deployment:** pass repository tokens through a write-only attribute ([#595](https://github.com/ippontech/terraform-provider-anthropic/issues/595)) ([d732379](https://github.com/ippontech/terraform-provider-anthropic/commit/d7323791a81d7d9a28ed7a861fcfaea8b22397df))
+* **plugin:** stat source_dir entries from the verified directory handle ([#618](https://github.com/ippontech/terraform-provider-anthropic/issues/618)) ([8b8d48a](https://github.com/ippontech/terraform-provider-anthropic/commit/8b8d48aa24505b880a18f1cd2fe33805d7a0f457))
+* replace the retired claude-sonnet-4-5 in the model examples ([#613](https://github.com/ippontech/terraform-provider-anthropic/issues/613)) ([0ce1b4e](https://github.com/ippontech/terraform-provider-anthropic/commit/0ce1b4e6d2e8bb8c52eca81d891769f8e9bc8e6c))
+
+### 📚 Documentation
+
+* bind GitHub Actions federation rules to immutable repository IDs ([#611](https://github.com/ippontech/terraform-provider-anthropic/issues/611)) ([28dd469](https://github.com/ippontech/terraform-provider-anthropic/commit/28dd469e5cb095f81074eab262dccbb1de763385))
+
 ## [1.96.0](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.95.1...v1.96.0) (2026-11-21)
 
 ### ✨ Features
