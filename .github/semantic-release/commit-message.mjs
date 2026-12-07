@@ -45,17 +45,28 @@ const REVERT_HEADER = /^(?:Revert|revert:)\s/i;
 // Revert button writes from the pull request title (so without the ` (#M)` of the reverted commit;
 // `git revert` quotes the commit subject, with it), or the conventional `revert: <title> (#N)`.
 const SQUASHED_REVERTS = [/^Revert "(.+)"(?: \(#\d+\))?$/, /^revert: "?(.+?)"?(?: \(#\d+\))?$/];
-const PR_NUMBER = / \(#\d+\)$/;
+const PR_NUMBER = / \(#(\d+)\)$/;
 
-// The title a revert names, without a trailing pull request number; undefined for any other commit.
-function revertedTitle(header) {
+// The line GitHub's Revert button writes in the description of the pull request it opens:
+// `Reverts owner/repo#M`. `Reverts #M` is accepted too, for a revert written by hand.
+const REVERTS_LINE = /^Reverts (?:[\w.-]+\/[\w.-]+)?#(\d+)\s*$/gim;
+
+// The headers a revert may cancel; empty for any other commit. A revert names one pull request:
+// by the ` (#M)` its title quotes, or else by the `Reverts ...#M` lines of its description, and
+// then only `<title> (#M)` is its target. A same-titled commit of another pull request is not (the
+// weekly `fix(deps): update go dependencies` of Renovate, when the reverted one is already
+// released and so out of the list). A revert that names no number cancels the exact title only.
+function revertedHeaders({ header, body }) {
   for (const pattern of SQUASHED_REVERTS) {
     const match = header.match(pattern);
     if (match) {
-      return match[1].replace(PR_NUMBER, "");
+      const title = match[1].replace(PR_NUMBER, "");
+      const quoted = match[1].match(PR_NUMBER)?.[1];
+      const numbers = quoted ? [quoted] : [...body.matchAll(REVERTS_LINE)].map((line) => line[1]);
+      return numbers.length === 0 ? [title] : numbers.map((number) => `${title} (#${number})`);
     }
   }
-  return undefined;
+  return [];
 }
 
 function split(message) {
@@ -84,8 +95,8 @@ export function reviewedMessage(message) {
 }
 
 // The commits without the pairs a squashed revert cancels: a commit titled `Revert "<title>"` (or
-// `revert: <title>`) and the nearest older commit whose title is <title>, both compared without
-// their trailing ` (#N)`. The parser's
+// `revert: <title>`) and the nearest older commit it names (`revertedHeaders`: that title under
+// the pull request number the revert gives). The parser's
 // own revert handling needs the `This reverts commit <hash>.` trailer and a title without the
 // ` (#N)` the merge queue appends, so it never matches a revert merged here; without this, a `!`
 // title merged by mistake would call for a major for ever. A revert of a revert cancels the
@@ -97,11 +108,8 @@ export function withoutRevertedPairs(commits) {
     if (dropped.has(index)) {
       return;
     }
-    const title = revertedTitle(split(commit.message).header);
-    if (title === undefined) {
-      return;
-    }
-    const target = commits.findIndex((older, at) => at > index && !dropped.has(at) && split(older.message).header.replace(PR_NUMBER, "") === title);
+    const targets = revertedHeaders(split(commit.message));
+    const target = commits.findIndex((older, at) => at > index && !dropped.has(at) && targets.includes(split(older.message).header));
     if (target !== -1) {
       dropped.add(index);
       dropped.add(target);

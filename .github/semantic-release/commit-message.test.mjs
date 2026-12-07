@@ -117,29 +117,40 @@ test("a squashed revert cancels the commit it names, for the bump and for the no
   const button = 'Revert "feat!: drop the old attribute" (#13)\n\nReverts ippontech/terraform-provider-anthropic#12';
   assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", button, mistake)), "patch");
   assert.doesNotMatch(await generateNotes(pluginConfig, context("fix: b (#14)", button, mistake)), /BREAKING|old attribute/);
-  assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", "revert: feat!: drop the old attribute (#13)", mistake)), "patch");
+  assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", "revert: feat!: drop the old attribute (#13)\n\nReverts #12", mistake)), "patch");
   // With the trailer `git revert` writes, too: the parser's own handling misses the ` (#13)` title.
   const trailer = `${revert}\n\nThis reverts commit ${"1".padStart(40, "0")}.`;
   assert.equal(await analyzeCommits(pluginConfig, context("fix: b (#14)", trailer, mistake)), "patch");
 });
 
-test("withoutRevertedPairs pairs a revert with the nearest older commit of that exact title", () => {
+test("withoutRevertedPairs pairs a revert with the commit it names, and no other of that title", () => {
   const commit = (message) => ({ message });
   const titles = (commits) => withoutRevertedPairs(commits.map(commit)).map(({ message }) => message);
   assert.deepEqual(titles(['Revert "feat!: a (#1)" (#2)', "feat!: a (#1)"]), []);
   // The revert comes after its target: an older commit named like one is not a revert of it.
   assert.deepEqual(titles(["feat!: a (#1)", 'Revert "feat!: a (#1)" (#2)']), ["feat!: a (#1)", 'Revert "feat!: a (#1)" (#2)']);
-  // The pull request numbers are left out of the comparison, on both sides.
-  assert.deepEqual(titles(['Revert "feat!: a" (#2)', "feat!: a (#1)"]), []);
-  assert.deepEqual(titles(['Revert "feat!: a"', "feat!: a (#1)"]), []);
-  assert.deepEqual(titles(["revert: feat!: a (#2)", "feat!: a (#1)"]), []);
+  // The Revert button quotes the title without its number, and names the pull request in the description.
+  const reverts = (number) => `\n\nReverts ippontech/terraform-provider-anthropic#${number}`;
+  assert.deepEqual(titles([`Revert "feat!: a" (#2)${reverts(1)}`, "feat!: a (#1)"]), []);
+  assert.deepEqual(titles(["revert: feat!: a (#2)\n\nSome context.\nReverts #1\n", "feat!: a (#1)"]), []);
   assert.deepEqual(titles(['revert: "feat!: a (#1)" (#2)', "feat!: a (#1)"]), []);
   // Another title, or a target outside the list (already released): nothing is dropped.
   assert.deepEqual(titles(['Revert "feat!: b" (#2)', "feat!: a (#1)"]), ['Revert "feat!: b" (#2)', "feat!: a (#1)"]);
   assert.deepEqual(titles(['Revert "feat!: a" (#2)']), ['Revert "feat!: a" (#2)']);
+  // A newer commit of the same title is not the one a revert names: Renovate's weekly title, with
+  // #100 already released, so out of the list. Both forms of the revert leave #110 alone.
+  const deps = "fix(deps): update go dependencies";
+  for (const revert of [`Revert "${deps} (#100)" (#120)`, `Revert "${deps}" (#120)${reverts(100)}`, `revert: ${deps} (#120)\n\nReverts #100`]) {
+    assert.deepEqual(titles([revert, `${deps} (#110)`]), [revert, `${deps} (#110)`]);
+    assert.deepEqual(titles([revert, `${deps} (#110)`, `${deps} (#100)`]), [`${deps} (#110)`]);
+  }
+  // A revert that names no pull request cancels the exact title only, never a numbered commit.
+  assert.deepEqual(titles(['Revert "feat!: a" (#2)', "feat!: a (#1)"]), ['Revert "feat!: a" (#2)', "feat!: a (#1)"]);
+  assert.deepEqual(titles(["revert: feat!: a (#2)", "feat!: a (#1)"]), ["revert: feat!: a (#2)", "feat!: a (#1)"]);
+  assert.deepEqual(titles(['Revert "feat!: a" (#2)\n\nIt reverts #1, see above.', "feat!: a (#1)"]).length, 2);
   // A revert of the revert brings the first commit back.
   assert.deepEqual(titles(['Revert "Revert "feat!: a (#1)" (#2)" (#3)', 'Revert "feat!: a (#1)" (#2)', "feat!: a (#1)"]), ["feat!: a (#1)"]);
-  assert.deepEqual(titles(['Revert "Revert "feat!: a"" (#3)', 'Revert "feat!: a" (#2)', "feat!: a (#1)"]), ["feat!: a (#1)"]);
+  assert.deepEqual(titles([`Revert "Revert "feat!: a"" (#3)${reverts(2)}`, `Revert "feat!: a" (#2)${reverts(1)}`, "feat!: a (#1)"]), ["feat!: a (#1)"]);
   // One revert cancels one commit.
   assert.deepEqual(titles(['Revert "fix: a"', "fix: a", "fix: a"]), ["fix: a"]);
 });
