@@ -124,8 +124,8 @@ func (c *Collection) Create(obj map[string]any) map[string]any {
 	return deepCopy(o)
 }
 
-// Put stores a copy of obj as is, replacing any object with the same key.
-// Tests use it to seed objects created outside Terraform.
+// Put stores a copy of obj as is, replacing the object with the same key and
+// id, if any. Tests use it to seed objects created outside Terraform.
 func (c *Collection) Put(obj map[string]any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -145,8 +145,17 @@ func (c *Collection) newID() string {
 
 // store keeps o under its key. Unless the key holds an object with the same
 // id (an object stored again), o is a new object: it takes the next rank.
+//
+// A collection holds one object per key, whatever its parent: two skills
+// cannot each have a version "1" in one KeyedBy("version") collection. Storing
+// an object over a live one that has another id would silently drop the first
+// (its parent would then read it as a 404), so it fails the test instead.
+// Delete the first object, or give the two different keys.
 func (c *Collection) store(o map[string]any) {
 	k := fmt.Sprint(o[c.key])
+	if cur, ok := c.items[k]; ok && idOf(cur) != idOf(o) {
+		c.s.t.Errorf("sdktest: storing %s under %s %q replaces %s, another object with the same key: a collection holds one object per key, whatever its parent", idOf(o), c.key, k, idOf(cur))
+	}
 	if cur, ok := c.items[k]; !ok || idOf(cur) != idOf(o) {
 		c.live[k] = len(c.order)
 		c.pos[idOf(o)] = len(c.order)

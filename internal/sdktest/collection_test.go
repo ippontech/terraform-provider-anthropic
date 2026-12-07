@@ -268,6 +268,33 @@ func TestCollectionKeyCreatedAgain(t *testing.T) {
 	}
 }
 
+// One object per key, whatever its parent: a second parent's child with the
+// key of a live one fails the test instead of silently replacing it.
+func TestCollectionKeyOfAnotherObject(t *testing.T) {
+	tb := newRecorderTB(t)
+	_, things, parts := newThingsAPI(tb, Replace)
+	a := things.Create(map[string]any{"name": "a"})["id"]
+	b := things.Create(map[string]any{"name": "b"})["id"]
+	first := parts.Create(map[string]any{"thing_id": a, "name": "wheel"})
+	if errs := tb.failures(); len(errs) != 0 {
+		t.Fatalf("a first object under a key: %v", errs)
+	}
+
+	// The same object stored again, and the key reused once it is deleted.
+	parts.Put(first)
+	parts.Delete("wheel")
+	parts.Create(map[string]any{"thing_id": a, "name": "wheel"})
+	if errs := tb.failures(); len(errs) != 0 {
+		t.Fatalf("the object stored again, then its key reused after a delete: %v", errs)
+	}
+
+	parts.Create(map[string]any{"thing_id": b, "name": "wheel"})
+	errs := tb.failures()
+	if len(errs) != 1 || !strings.Contains(errs[0], `under name "wheel" replaces part_`) {
+		t.Errorf("a second object under a live key: %q, want one failure naming the key", errs)
+	}
+}
+
 func TestCollectionCreateSkipsSeededIDs(t *testing.T) {
 	// A seed whose id has the shape Create generates is not overwritten by
 	// the next Create.
