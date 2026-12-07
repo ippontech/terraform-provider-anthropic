@@ -84,7 +84,9 @@ Renovate's control, add the same comment above it:
 
 It is grouped into the `CI tool versions` PR, except for the GoReleaser version, which has a `GoReleaser`
 PR of its own (reviewed, never automerged): its red hash check, until the hash is updated by hand, must not
-hold back the other release tooling updates.
+hold back the other release tooling updates. poutine has a `poutine` PR of its own for the same reason
+(`POUTINE_SHA256` in `security.yml`), which also carries its `mise.toml` pin, so the pre-commit hook and the
+CI job move together.
 
 The GoReleaser archive is also pinned by content (`GORELEASER_SHA256`, next to the version in both files),
 as `TFLINT_SHA256` is in `security.yml`. The release job runs the binary after the GPG key is imported, with
