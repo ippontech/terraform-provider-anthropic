@@ -6,6 +6,7 @@ package schematest
 import (
 	"context"
 	"math/big"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -98,8 +99,12 @@ func TestBuildersConvertGoValues(t *testing.T) {
 // TestBuildersKeepLargeIntegersExact: an int or int64 above 2^53, which a
 // float64 cannot hold, reaches the plan as written.
 func TestBuildersKeepLargeIntegersExact(t *testing.T) {
-	const large = int64(1<<53 + 1)
-	for name, v := range map[string]any{"int64": large, "int": int(large)} {
+	large := int64(1<<53 + 1)
+	cases := map[string]any{"int64": large}
+	if strconv.IntSize == 64 {
+		cases["int"] = int(large)
+	}
+	for name, v := range cases {
 		var m model
 		if d := Plan(t, testResource{}, map[string]any{"count": v}).Get(context.Background(), &m); d.HasError() {
 			t.Fatal(d)
