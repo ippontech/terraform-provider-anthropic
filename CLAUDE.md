@@ -16,6 +16,7 @@ A Terraform provider on the [Terraform Plugin Framework](https://developer.hashi
 - `internal/sdkpage/`: `Cursor` walks an SDK `next_page` list (`pagination.PageCursor`) like `ListAutoPaging`, but a cursor the API already returned, or more than `MaxPages` pages, is an error instead of an endless loop. Use it for new cursor-paginated list data sources; the older ones still call `ListAutoPaging`.
 - `internal/acctest/`, `admintest/`, `oauthtest/`, `providertest/`, `schematest/`, `sdktest/`, `wifprobetest/`: test helpers, see [Testing](#testing).
 - `examples/` (`provider/`, `resources/<name>/`, `data-sources/<name>/`): configs embedded in the docs and sourced by the native tests. `templates/`: doc templates that `make generate` renders to `docs/`. `tests/`: native tests. `tools/tools.go`: build-time tool imports only.
+- `tools/` is its own Go module. `tools/coversummary/` is the standard-library-only program that turns a coverage profile into the Markdown table of the CI test job.
 
 ### Anthropic Go SDK pin
 
@@ -116,6 +117,7 @@ make fmt            # Format Go code
 make tidy-check     # Fail if go.mod/go.sum are not tidy (go mod tidy -diff)
 make lint           # Run golangci-lint (.golangci.yml: only code that differs from origin/main), then the standard linters on the whole tree
 make test           # Run unit tests (120s timeout, 10 parallel workers)
+make cover          # make test with a coverage profile, then the coverage of each resource and data source file
 make testacc        # Run Go acceptance tests (requires TF_ACC=1, 120m timeout)
 make terraform-test # Run Terraform native tests (builds provider, uses .dev.tfrc)
 make terraform-fmt-check  # terraform fmt -check -diff -recursive (offline)
@@ -265,6 +267,8 @@ Two labels, two sources, defined for users in the "Stability" section of `templa
 - **Beta** is Anthropic's label for an API's status, never the provider's own maturity: it appears in the `> **Beta header**:` line of a resource page and in a sentence that reports Anthropic's status ("Organization webhooks are in beta"). Do not write that the provider's support of something "is in beta".
 
 Commit messages and PR titles follow [conventional commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:` (documentation and examples), `refactor:`, `test:`, `ci:`, `chore:` (maintenance). PRs are squash-merged, and the PR title becomes the commit message.
+
+The `pr-title` check (`.github/workflows/pr-title.yml`) enforces this on the PR title, and again in the merge queue on the squash commit the queue built (`merge_group.head_commit.message`), so an edit made after the PR check cannot slip through: `<type>[(scope)][!]: <subject>` with a type among `feat`, `fix`, `perf`, `revert`, `docs`, `style`, `chore`, `refactor`, `test`, `build` and `ci` (the conventionalcommits preset types semantic-release reads, without the `feature` alias, which no release rule matches), or GitHub's `Revert "<title>"`. A revert (`Revert "<title>"`, or `revert: <subject>` without a scope) needs a `This reverts commit <sha>.` line in the description: the release tooling cancels a revert and its target by their titles while both are unreleased, but once the target is released only the preset's `revertPattern` reads the revert, and only with that line, which GitHub's revert PR description (`Reverts <owner>/<repo>#<n>`) lacks; without it the revert publishes nothing. On PRs to `main` (except the `major/<version>` release PR, merged with a merge commit, outside the queue) it refuses a `!` before `: `, after the type or after any later `)` (the parser's `breakingHeaderPattern` has a greedy scope, so `chore(ci): refuse feat(api)!: titles` is breaking): on `main` such a title would call for a major, which the release run then refuses until the commit is reverted or the major confirmed. The description is the `commit-message` check's business (below), not this one's. Only `feat`, `fix`, `perf`, `build`, `refactor`, `docs`, reverts and breaking changes publish a release (`.releaserc`); `chore`, `ci`, `test` and `style` do not, so a change that must reach users (a dependency security fix, say) needs `fix(deps):` or `build:`.
 
 Branches are named `<type>/<short-description>` with the same types, lowercase kebab-case, under 50 characters (`fix/environment-updated-at-plan-modifier`). The PR title is the conventional-commit title of the change, since semantic-release reads it from the squash commit; in the PR body, write each bullet as one unbroken line, because a hard-wrapped line renders as a line break on GitHub.
 

@@ -1,3 +1,18 @@
+## [1.97.0](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.96.1...v1.97.0) (2026-12-08)
+
+### ✨ Features
+
+* **aws:** assume a role and read shared config files ([#602](https://github.com/ippontech/terraform-provider-anthropic/issues/602)) ([454bbf1](https://github.com/ippontech/terraform-provider-anthropic/commit/454bbf1d47685a1ed4883d94909d387e5e74d840)), closes [#601](https://github.com/ippontech/terraform-provider-anthropic/issues/601)
+
+### 🐛 Bug Fixes
+
+* **deps:** update go dependencies ([#568](https://github.com/ippontech/terraform-provider-anthropic/issues/568)) ([d161883](https://github.com/ippontech/terraform-provider-anthropic/commit/d1618838ddf940aba4367ea71654c2719628566a))
+* **skill:** refuse symbolic links and special files in a skill bundle upload ([#615](https://github.com/ippontech/terraform-provider-anthropic/issues/615)) ([2ffd4e2](https://github.com/ippontech/terraform-provider-anthropic/commit/2ffd4e28e2dc8459327699df5852b590b5f65ae8))
+
+### 📚 Documentation
+
+* bind GitLab CI federation rules to immutable project and namespace IDs ([#621](https://github.com/ippontech/terraform-provider-anthropic/issues/621)) ([81e52a4](https://github.com/ippontech/terraform-provider-anthropic/commit/81e52a4ec7ca3f8c9bb3aefe544194c006712218))
+
 ## [1.96.1](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.96.0...v1.96.1) (2026-12-07)
 
 ### 🐛 Bug Fixes

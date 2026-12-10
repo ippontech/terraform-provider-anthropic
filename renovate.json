@@ -171,6 +171,16 @@
       "allowedVersions": "<9.0.0"
     },
     {
+      "description": "poutine is pinned in mise.toml (mise manager, depName github:boostsecurityio/poutine), which the pre-commit hook runs, and in security.yml (custom.regex, depName boostsecurityio/poutine), installed from a release archive whose sha256 is hardcoded next to the version, exactly like tflint above: Renovate bumps the version but not the hash, so never automerge it. Both pins move in this group's single reviewed PR, so the hook and the CI job run the same poutine; being a group of its own, its red hash check, until a maintainer sets POUTINE_SHA256, holds back no other CI tool version (golangci-lint, govulncheck).",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchDepNames": ["boostsecurityio/poutine", "github:boostsecurityio/poutine"],
+      "groupName": "poutine",
+      "groupSlug": "poutine",
+      "automerge": false,
+      "fetchChangeLogs": "pr",
+      "semanticCommitType": "chore"
+    },
+    {
       "description": "Temporary, added 2026-12-07: no HashiCorp update is automerged, whatever its manager or update type (the hashicorp/setup-terraform action, the github.com/hashicorp modules of tools/go.mod; the root go.mod and the Terraform CLI were already reviewed). Security researchers reported on 2026-12-07 that secrets were taken from the CI of hashicorp repositories on 2026-12-05, release signing keys and GitHub tokens apparently among them, and HashiCorp has confirmed neither the scope nor a rotation: until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a release is legitimate, and the three-day minimumReleaseAge is no review. A maintainer checks each one against HashiCorp's changelog and announcements before merging. After every other rule, so that none turns automerge back on. Remove it, and the two rules below, once HashiCorp has confirmed the rotation (.github/renovate.md, section \"Temporary holds\").",
       "matchDepNames": ["/^(github\\.com/)?hashicorp//"],
       "automerge": false,
