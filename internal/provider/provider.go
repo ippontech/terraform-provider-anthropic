@@ -295,7 +295,7 @@ func (p *AnthropicProvider) Configure(ctx context.Context, req provider.Configur
 		}
 	}
 	if data.AuthToken.IsNull() && authToken == "" && federation == nil {
-		cliConfig, diags = resolveCLI(ctx, data.CLI)
+		cliConfig, diags = resolveCLI(ctx, data.CLI, p.baseURL)
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return

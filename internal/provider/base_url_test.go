@@ -140,6 +140,43 @@ func TestWithBaseURLIgnoresAnUnparsableEnvironmentBaseURL(t *testing.T) {
 	}
 }
 
+// TestWithBaseURLIsWhatTheCLIProfileIsComparedWith: under the option the
+// bearer client calls the given server, so the cli block accepts a profile
+// that targets it and refuses one that targets production, whatever
+// ANTHROPIC_BASE_URL says.
+func TestWithBaseURLIsWhatTheCLIProfileIsComparedWith(t *testing.T) {
+	cs := newCLIServer(t)
+	decoy := newHeaderRecorder(t)
+
+	clearCredentialEnv(t)
+	t.Setenv("ANTHROPIC_BASE_URL", decoy.URL)
+	dir := cliConfigDir(t)
+	writeCLIProfile(t, dir, "fake", cs.login(testOrg, "sk-ant-oat01-fake"))
+	writeCLIProfile(t, dir, "production", adminLogin(testOrg, "sk-ant-oat01-production"))
+
+	pd := providerDataFrom(t, configureProvider(t, map[string]tftypes.Value{
+		"cli": cliValue(t, map[string]string{"profile": "fake"}),
+	}, WithBaseURL(cs.URL)))
+	if err := pd.OAuthClient.Get(context.Background(), "/v1/models", nil, nil); err != nil {
+		t.Fatalf("oauth client: %v", err)
+	}
+	if _, headers := cs.snapshot(); len(headers) != 1 || headers[0].Get("Authorization") != "Bearer sk-ant-oat01-fake" {
+		t.Errorf("the server given to WithBaseURL saw %d requests, want one with the profile's token", len(headers))
+	}
+
+	resp := configureProvider(t, map[string]tftypes.Value{
+		"cli": cliValue(t, map[string]string{"profile": "production"}),
+	}, WithBaseURL(cs.URL))
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("Configure accepted a profile that targets production")
+	}
+	wantContains(t, resp.Diagnostics.Errors()[0].Detail(), defaultBaseURL, cs.URL)
+
+	if n := len(decoy.requests()); n != 0 {
+		t.Errorf("ANTHROPIC_BASE_URL received %d requests, want 0", n)
+	}
+}
+
 // TestNewWithoutOptionsKeepsTheDefaults pins what users run: main.go calls
 // New without options, so no base URL is set and the clients keep the SDK's
 // and internal/admin's defaults (or ANTHROPIC_BASE_URL).
