@@ -119,6 +119,27 @@ func TestWithBaseURLCarriesTheFederationExchange(t *testing.T) {
 	}
 }
 
+// TestWithBaseURLIgnoresAnUnparsableEnvironmentBaseURL: the option replaces
+// ANTHROPIC_BASE_URL, so a value no client reads must not fail Configure, as
+// it does without the option (TestConfigureRejectsAnUnparsableFirstPartyBaseURL).
+func TestWithBaseURLIgnoresAnUnparsableEnvironmentBaseURL(t *testing.T) {
+	fake := newHeaderRecorder(t)
+
+	clearCredentialEnv(t)
+	t.Setenv("ANTHROPIC_BASE_URL", "https://api.invalid:port")
+
+	pd := providerDataFrom(t, configureProvider(t, map[string]tftypes.Value{
+		"api_key": tftypes.NewValue(tftypes.String, "sk-ant-api03-x"),
+	}, WithBaseURL(fake.URL)))
+
+	if err := pd.Client.Get(context.Background(), "/v1/models", nil, nil); err != nil {
+		t.Fatalf("standard client: %v", err)
+	}
+	if got := fake.requests(); len(got) != 1 {
+		t.Errorf("fake saw %d requests, want 1: %q", len(got), got)
+	}
+}
+
 // TestNewWithoutOptionsKeepsTheDefaults pins what users run: main.go calls
 // New without options, so no base URL is set and the clients keep the SDK's
 // and internal/admin's defaults (or ANTHROPIC_BASE_URL).

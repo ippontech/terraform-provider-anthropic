@@ -272,7 +272,7 @@ func (p *AnthropicProvider) Configure(ctx context.Context, req provider.Configur
 	// the variable with the profile's base_url and quotes it when they differ:
 	// stripping the user information needs a parsable URL (#553).
 	if apiKey != "" || authToken != "" || federation != nil || apiFederation != nil || !data.CLI.IsNull() {
-		resp.Diagnostics.Append(checkBaseURL(path.Empty(), "", "", "ANTHROPIC_BASE_URL")...)
+		resp.Diagnostics.Append(p.checkEnvBaseURL()...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -503,6 +503,16 @@ func (p *AnthropicProvider) sdkClient(basicAuth bool, explicit ...option.Request
 	client := anthropic.NewClient(append(opts, option.WithBaseURL(p.baseURL))...)
 
 	return &client
+}
+
+// checkEnvBaseURL is checkBaseURL on ANTHROPIC_BASE_URL, unless WithBaseURL
+// set a base URL (tests only): sdkClient does not read the variable then, so
+// an unparsable one must not fail Configure.
+func (p *AnthropicProvider) checkEnvBaseURL() diag.Diagnostics {
+	if p.baseURL != "" {
+		return nil
+	}
+	return checkBaseURL(path.Empty(), "", "", "ANTHROPIC_BASE_URL")
 }
 
 // adminClient is admin.NewClient, pointed at the base URL WithBaseURL set, if
