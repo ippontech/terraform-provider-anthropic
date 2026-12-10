@@ -95,6 +95,21 @@ func TestBuildersConvertGoValues(t *testing.T) {
 	}
 }
 
+// TestBuildersKeepLargeIntegersExact: an int or int64 above 2^53, which a
+// float64 cannot hold, reaches the plan as written.
+func TestBuildersKeepLargeIntegersExact(t *testing.T) {
+	const large = int64(1<<53 + 1)
+	for name, v := range map[string]any{"int64": large, "int": int(large)} {
+		var m model
+		if d := Plan(t, testResource{}, map[string]any{"count": v}).Get(context.Background(), &m); d.HasError() {
+			t.Fatal(d)
+		}
+		if got := m.Count.ValueInt64(); got != large {
+			t.Errorf("%s: count = %d, want %d", name, got, large)
+		}
+	}
+}
+
 func TestBuildersNullUnknownAndRawValues(t *testing.T) {
 	ctx := context.Background()
 	var m model

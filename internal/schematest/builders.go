@@ -145,9 +145,9 @@ func toValue(typ tftypes.Type, v any) (tftypes.Value, error) {
 	case unknownMarker:
 		return tftypes.NewValue(typ, tftypes.UnknownValue), nil
 	case int:
-		return toValue(typ, big.NewFloat(float64(x)))
+		return toValue(typ, new(big.Float).SetInt64(int64(x)))
 	case int64:
-		return toValue(typ, big.NewFloat(float64(x)))
+		return toValue(typ, new(big.Float).SetInt64(x))
 	case float64:
 		return toValue(typ, big.NewFloat(x))
 	case []string:
