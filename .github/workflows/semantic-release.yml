@@ -31,7 +31,7 @@ permissions: {}
 # anyway fails the next run at "Install Node.js", before the App token is minted).
 env:
   # renovate: datasource=node-version depName=node
-  NODE_VERSION: 26.14.0
+  NODE_VERSION: 26.15.0
   NODE_SHA256: a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c
 
 # Release runs wait for one another, without sharing the push runs' group (see the job below): a
