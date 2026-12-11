@@ -66,7 +66,7 @@ resource "anthropic_workspace_rate_limit" "sonnet" {
   rate_limit_id = one([
     for rl in data.anthropic_workspace_rate_limits.inherited.rate_limits : rl.rate_limit_id
     # models is null for a group with no model this workspace can use.
-    if contains(coalesce(rl.models, []), "claude-sonnet-4-5")
+    if contains(coalesce(rl.models, []), "claude-sonnet-5-5")
   ])
 
   limits = {

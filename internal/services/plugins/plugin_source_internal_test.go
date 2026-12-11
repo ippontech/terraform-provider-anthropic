@@ -397,37 +397,124 @@ func mustSymlink(t *testing.T, target, link string) {
 	}
 }
 
-// A directory swapped for a link to another directory inside source_dir (its
-// .git, say) while the walk runs would bring that directory's files in under
-// another name. Each directory is read from a handle checked against its
-// parent's listing, so the walk of the swapped directory fails.
+// A directory swapped for a link to another directory inside source_dir (a
+// .git, say) between its parent's listing and its own open would bring that
+// directory's files in under another name. Each directory is opened from its
+// parent's handle, which refuses a link that leaves the parent, and checked
+// against the parent's listing, which refuses one that stays under it.
 func TestWalkPluginDir_refusesADirectorySwappedForAnInRootLink(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct {
+		target, wantErr string
+	}{
+		"to source_dir's .git, outside the parent": {target: filepath.Join("..", ".git"), wantErr: "unable to open"},
+		"to a nested .git, under the parent":       {target: ".git", wantErr: "no longer the directory that was listed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := writePluginDir(t)
+			skills := filepath.Join(root, "skills")
+			secret := "[http]\n\textraheader = AUTHORIZATION: basic secret\n"
+			writeFile(t, filepath.Join(root, ".git", "config"), secret)
+			writeFile(t, filepath.Join(skills, ".git", "config"), secret)
+			sub := filepath.Join(skills, "account-research")
+
+			parent, err := os.OpenRoot(skills)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = parent.Close() }()
+			listed, err := parent.Lstat("account-research")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(sub); err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, tc.target, sub)
+
+			var files []pluginSourceFile
+			err = walkListedDir(parent, root, "skills/account-research", "account-research", listed, &files)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want the swapped directory refused (%s)", err, tc.wantErr)
+			}
+			if len(files) != 0 {
+				t.Errorf("files = %+v, want none from the link's target", files)
+			}
+		})
+	}
+}
+
+// The same swap made later, once the directory is open and checked, must not
+// give its entries the identity of the link's target: a stat of the entry by
+// its full path would follow the link and list .git/config as a plugin file
+// (fs.DirEntry.Info did, up to Go 1.25), and the read, which follows the
+// link too, would then accept it. The entries are stat-ed from the directory
+// handle, so the walk lists the real files and the read refuses the path.
+func TestWalkPluginDir_statsEntriesFromTheHandleNotThePath(t *testing.T) {
+	t.Parallel()
 	root := writePluginDir(t)
-	writeFile(t, filepath.Join(root, ".git", "config"), "[http]\n\textraheader = AUTHORIZATION: basic secret\n")
-	sub := filepath.Join(root, "skills", "account-research")
-	listed, err := os.Lstat(sub)
+	secret := "[http]\n\textraheader = AUTHORIZATION: basic secret\n"
+	gitConfig := filepath.Join(root, ".git", "config")
+	writeFile(t, gitConfig, secret)
+	skills := filepath.Join(root, "skills")
+	sub := filepath.Join(skills, "sub")
+	// The entry's name also exists in .git, and so does its size: nothing but
+	// the identity tells the two files apart.
+	writeFile(t, filepath.Join(sub, "config"), strings.Repeat("x", len(secret)))
+
+	parent, err := os.OpenRoot(skills)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(sub); err != nil {
+	defer func() { _ = parent.Close() }()
+	listed, err := parent.Lstat("sub")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// A relative link: os.Root already refuses an absolute one as escaping.
+	dir, err := openListedDir(parent, sub, "sub", listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+
+	// The swap: the directory is moved aside and a link to .git takes its name.
+	aside := filepath.Join(skills, "aside")
+	if err := os.Rename(sub, aside); err != nil {
+		t.Fatal(err)
+	}
 	mustSymlink(t, filepath.Join("..", ".git"), sub)
 
-	r, err := os.OpenRoot(root)
+	var files []pluginSourceFile
+	if err := walkPluginDir(dir, root, "skills/sub", &files); err != nil {
+		t.Fatalf("walkPluginDir: %v", err)
+	}
+	if len(files) != 1 || files[0].name != "skills/sub/config" {
+		t.Fatalf("files = %+v, want only skills/sub/config", files)
+	}
+	real, err := os.Lstat(filepath.Join(aside, "config"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = r.Close() }()
-	var files []pluginSourceFile
-	err = walkPluginDir(r, root, "skills/account-research", listed, &files)
-	if err == nil || !strings.Contains(err.Error(), "no longer the directory that was listed") {
-		t.Errorf("err = %v, want the swapped directory refused", err)
+	git, err := os.Lstat(gitConfig)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(files) != 0 {
-		t.Errorf("files = %+v, want none from the link's target", files)
+	if !os.SameFile(files[0].info, real) || os.SameFile(files[0].info, git) {
+		t.Fatal("the listed file has the identity of .git/config, not of the directory's own file")
+	}
+
+	// The path now leads to .git/config: neither pass may read it.
+	src := pluginSource{root: root, files: files}
+	if _, err := src.hash(); err == nil || !strings.Contains(err.Error(), "no longer the file that was listed") {
+		t.Errorf("hash err = %v, want the swapped path refused", err)
+	}
+	body, _, err := src.uploadBody()
+	if err == nil || !strings.Contains(err.Error(), "no longer the file that was listed") {
+		t.Errorf("uploadBody err = %v, want the swapped path refused", err)
+	}
+	if strings.Contains(string(body.Data), "secret") {
+		t.Error("the upload body holds .git/config")
 	}
 }
 

@@ -34,7 +34,7 @@ shows its recent runs and their logs.
 | `postUpdateOptions` | `gomodTidy`: Renovate runs `go mod tidy` after bumping a Go module, so the `go.sum` entries of the transitive dependencies the bump pulls in are written too. Without it a bump of a module with new requirements (the `[SECURITY]` PRs on `tools/go.mod` of 2026-10, #501 to #505) leaves a `go.sum` that `go` rejects with `missing go.sum entry`, and every job that builds the module fails ([docs](https://docs.renovatebot.com/configuration-options/#postupdateoptions)). `go mod tidy` would also drop the root `toolchain` line if it were not newer than the `go` line (see [Go version](#go-version)), so keep it newer |
 | `enabledManagers` | `github-actions`, `gomod`, `mise`, `pre-commit`, `custom.regex`, `npm` |
 | `customManagers` | Two regex managers, see [Custom managers](#custom-managers) below |
-| `packageRules` | One grouped PR per manager, automerge for `minor` / `patch` / `pin` / `digest` updates after a 3-day `minimumReleaseAge` cooldown, except release tooling and the root `go.mod` (see [Release tooling](#release-tooling) and [Go modules](#go-modules)), plus a version hold on the Anthropic Go SDK's next major and a PR of its own for its minor releases (see [Version holds](#version-holds)) |
+| `packageRules` | One grouped PR per manager, automerge for `minor` / `patch` / `pin` / `digest` updates after a 3-day `minimumReleaseAge` cooldown, except release tooling, the root `go.mod`, the pre-commit hooks and the mise tools (see [Release tooling](#release-tooling), [Go modules](#go-modules) and [Workstation tools](#workstation-tools)), plus a version hold on the Anthropic Go SDK's next major and a PR of its own for its minor releases (see [Version holds](#version-holds)) |
 
 Two of these entries are less obvious than they look:
 
@@ -84,7 +84,9 @@ Renovate's control, add the same comment above it:
 
 It is grouped into the `CI tool versions` PR, except for the GoReleaser version, which has a `GoReleaser`
 PR of its own (reviewed, never automerged): its red hash check, until the hash is updated by hand, must not
-hold back the other release tooling updates.
+hold back the other release tooling updates. poutine has a `poutine` PR of its own for the same reason
+(`POUTINE_SHA256` in `security.yml`), which also carries its `mise.toml` pin, so the pre-commit hook and the
+CI job move together.
 
 The GoReleaser archive is also pinned by content (`GORELEASER_SHA256`, next to the version in both files),
 as `TFLINT_SHA256` is in `security.yml`. The release job runs the binary after the GPG key is imported, with
@@ -127,8 +129,12 @@ comes in the same reviewed PR for all three files.
 tflint in `security.yml`): `hashicorp/setup-terraform` takes no digest, and a version pin alone would run
 whatever bytes the release host serves for that version next to the keys. The hash is committed, not read
 from the release's `SHA256SUMS`, which comes from the same host. The `custom.regex` manager tracks
-`TERRAFORM_VERSION` as the `hashicorp/terraform` dependency and the same rule puts its updates in the
-reviewed group, but it cannot bump the hash. `testacc.yml` does not run on pull requests, so the
+`TERRAFORM_VERSION` as the `hashicorp/terraform` dependency, but it cannot bump the hash. A later rule
+moves it, with the `terraform` line of `mise.toml` (the version `terraform.yml` installs on every pull
+request), into a `Terraform CLI` group of its own, reviewed and never automerged: in separate groups the
+two pins drifted (`mise.toml` automerged to 1.17.2 while `testacc.yml` waited at 1.17.1 for its hash), and
+the red hash check must not hold back the other release tooling updates.
+`testacc.yml` does not run on pull requests, so the
 `terraform-digest` job of `security.yml` checks the pins there: it fails unless both jobs carry the same
 version and hash and the downloaded archive matches, so a bump without its hash turns that check red
 instead of failing the install step on the next push to `main` (and blocking the next release, which
@@ -165,6 +171,25 @@ ships"): the review takes place before the new code runs next to the keys, and b
 automerging: no job that holds a secret builds it. It cannot share the `Go dependencies` group, because
 Renovate automerges a grouped branch only when every update in it is automerged. Its updates are
 committed as `chore(deps)`: nothing in that module is linked into the binary, so they publish no release.
+
+## Workstation tools
+
+The `pre-commit hooks` and `mise tools` groups are never automerged, whatever the update type. Both run
+on maintainer workstations rather than in CI: `git commit` and `pre-commit run -a` execute the hook
+repositories of `.pre-commit-config.yaml` at the `rev:` Renovate wrote, and `mise install` downloads
+the Go, golangci-lint and GoReleaser versions of `mise.toml`. `mise.toml` loads `.env` (`[env] _.file`),
+so every process started in the checkout, these included, has the local keys in its environment, the
+Admin API key among them, which reaches the whole organization since there is no test organization
+(#58). No CI job runs these versions before a merge: CI installs its own tools from pins of its own
+(golangci-lint in `provider.yml`, hash-checked downloads in `security.yml`), and Go from `go.mod`. A
+release that passes the three-day `minimumReleaseAge` unnoticed would otherwise run with those keys on
+the next commit. A maintainer reads the release notes before merging.
+
+The Terraform CLI and poutine pins of `mise.toml` were already reviewed, in their own groups (see
+[Release tooling](#release-tooling) and [Custom managers](#custom-managers)). golangci-lint gets a
+reviewed `golangci-lint` group too, holding both its `mise.toml` pin and its `provider.yml` pin:
+otherwise the CI pin would automerge in the `CI tool versions` group while the `mise.toml` one waits,
+and CI would lint with a newer golangci-lint than `make lint` and the pre-commit hooks.
 
 ## Go version
 
@@ -220,6 +245,37 @@ Three consequences worth knowing:
 
 Remove the rule as part of #192, in `major/2.0.0` — never on its own.
 
+## Temporary holds
+
+Since 2026-12-07 a rule placed after every other one turns automerge off for every HashiCorp dependency
+(`matchDepNames` on `hashicorp/...` and `github.com/hashicorp/...`). In practice it adds two cases to the
+ones already reviewed (root `go.mod`, Terraform CLI): the `hashicorp/setup-terraform` action of
+`terraform.yml` and `provider.yml`, and the HashiCorp modules of `tools/go.mod`. The two rules after it
+move those into a group of their own, `HashiCorp (held)`, so that the other updates of the
+`GitHub Actions` and `Go tools module` groups keep automerging: Renovate automerges a grouped branch only
+when every update in it is automerged.
+
+The rule holds Renovate's pull requests, not what a job downloads at run time. That is why the
+`test` and `generate` jobs of `provider.yml` pass the Terraform version of `mise.toml` to `setup-terraform`, as
+`terraform.yml` does: without `terraform_version` the action installs the latest release on every pull
+request, whoever published it.
+
+Why: on 2026-12-07 Aikido and SafeDep reported that two HashiCorp bot accounts had pushed
+secret-stealing workflows to twelve `hashicorp` repositories on 2026-12-05, and that release signing
+keys, an Artifactory token, a Terraform Registry sync token and GitHub tokens appear to have left their
+CI. No tampered release had been found at the time, and HashiCorp had confirmed neither the scope nor
+a rotation. Until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a
+release is legitimate.
+
+Before merging a HashiCorp update while the rule is in place, check that the release has a tag, a
+changelog entry and its usual announcement, and prefer a version published before 2026-12-05. For the
+Terraform CLI, compare `TERRAFORM_SHA256` with a copy of the hash recorded by a third party before
+that date when there is one: for v1.17.3 (published 2026-12-02), `devonfw/ide-urls`,
+`cashapp/hermit-packages`, `theohbrothers/docker-terraform` and `VJftw/bazel-rules` committed the hash
+pinned in `testacc.yml` on 2026-12-02 and 2026-12-03.
+
+Remove the three rules, and this section, once HashiCorp has confirmed that the credentials are rotated.
+
 ## Release notes
 
 A squash merge makes the PR description the body of the commit on `main`, and semantic-release reads
@@ -228,16 +284,19 @@ line written upstream could reach the release decision, the release notes and `C
 Two settings keep it out:
 
 - `.releaserc` gives the `deps` scope its own rules: a `chore(deps)` commit cuts no release and a
-  `fix(deps)` commit a patch, whatever its body says. Without them, the analyzer's default rule
-  (a breaking note cuts a major) applies to any commit type. The `---` line Renovate puts before its
+  `fix(deps)` commit a patch, whatever its body says. The `---` line Renovate puts before its
   release notes already hides them from the commit parser, but a line of two dashes in the upstream
-  text ends that and lets the next `BREAKING CHANGE:` line through.
+  text ends that and lets the next `BREAKING CHANGE:` line through. Since then, the release tooling
+  ignores such a line in any commit whose title has no `!`, whatever its type and scope
+  (`RELEASE.md`, "What a commit message may say"); the `deps` rules stay as a second barrier.
 - The automerge rule sets `fetchChangeLogs` to `off`, so an automerged PR, which no maintainer reads,
   carries no upstream text. The rules that hold an update for review set it back to `pr`, and so does
   `vulnerabilityAlerts`: the maintainer reads the notes before merging. The merge queue builds the
   commit body from the PR description, with no step to edit it, so before queueing a reviewed
   dependency PR, delete from its description any upstream text that should not reach the release
-  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line. A held group shows the notes of the
+  notes and `CHANGELOG.md`, such as a `BREAKING CHANGE` line: the `commit-message` check fails on a
+  line that opens with it (not on a `BREAKING CHANGES` heading), and on a skip directive quoted from upstream. If Renovate
+  rewrites the description afterwards, the check fails again: edit it again before queueing. A held group shows the notes of the
   updates that hold it; the others in the group (an automerged member of `CI tool versions` held
   by tflint, say) keep them off.
 

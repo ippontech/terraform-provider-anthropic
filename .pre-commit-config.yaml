@@ -1,9 +1,11 @@
-# `pre-commit install` installs a pre-push hook too, for the gitleaks scan of
-# the commits not pushed. Every other hook stays at the pre-commit stage, as
-# when it was the only one installed: default_stages covers the hooks that
-# name no stage of their own, and `stages: [pre-commit]` the ones whose
-# manifest names pre-push (end-of-file-fixer and trailing-whitespace).
-default_install_hook_types: [pre-commit, pre-push]
+# `pre-commit install` installs three hook types. The commit-msg hook checks
+# the Conventional Commits format (CONTRIBUTING.md, Conventional Commits), and
+# the pre-push hook runs the gitleaks scan of the commits not pushed. Every
+# other hook stays at the pre-commit stage, as when it was the only one
+# installed: default_stages covers the hooks that name no stage of their own,
+# and `stages: [pre-commit]` the ones whose manifest names pre-push
+# (end-of-file-fixer and trailing-whitespace).
+default_install_hook_types: [pre-commit, pre-push, commit-msg]
 default_stages: [pre-commit]
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -15,8 +17,14 @@ repos:
       stages: [pre-commit]
     - id: trailing-whitespace
       stages: [pre-commit]
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        # Same types as the pr-title check (.github/workflows/pr-title.yml).
+        args: [feat, fix, perf, revert, docs, style, chore, refactor, test, build, ci]
   - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.109.5
+    rev: v1.109.6
     hooks:
       - id: terraform_fmt
         args:
@@ -68,7 +76,7 @@ repos:
         entry: mise exec -- gitleaks git --pre-commit --config .gitleaks.toml --redact --no-banner --verbose
         pass_filenames: false
   - repo: https://github.com/semgrep/semgrep
-    rev: v1.185.0
+    rev: v1.188.0
     hooks:
       - id: semgrep
         args:
@@ -76,7 +84,7 @@ repos:
           - --error
         files: ^\.github/
   - repo: https://github.com/bridgecrewio/checkov
-    rev: 3.4.4
+    rev: 3.4.14
     hooks:
       - id: checkov
         pass_filenames: false

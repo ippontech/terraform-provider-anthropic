@@ -90,11 +90,33 @@ make lint
 
 The pre-commit configuration runs `golangci-lint fmt` (gofmt, plus imports grouped with this module's packages last) on the Go files with uncommitted changes: the staged ones on commit, and with `pre-commit run -a` the ones you are editing, never a committed file (CI checks the formatting of what your branch changed). It also runs `golangci-lint run` and `go mod tidy -diff`, at the versions pinned in `mise.toml`.
 
+### Complexity
+
+```bash
+make complexity
+```
+
+The cognitive complexity of a function is capped at 20, in the non-test Go files under `internal/` (tests and the test-helper packages are left out: table-driven tests read better long). The `complexity` job compares every function with the merge base of your branch and `origin/main` (`make complexity COMPLEXITY_BASE=upstream/main` when `origin` is your fork):
+
+- a new function, or one that scored 20 or less there, must score 20 or less;
+- a function that already scored more there may change, as long as its score does not rise. When you have to change one, put the new logic in a helper.
+
+Nothing is committed: the functions above 20 are simply those above it on `main`, so once none is left, the cap is absolute. The job summary lists the functions your change concerns, with their scores before and after. Scores are those of gocognit as golangci-lint computes them; `//gocognit:ignore` and `//nolint` do not exempt a function.
+
 ### Run unit tests
 
 ```bash
 make test
 ```
+
+`make cover` runs the same tests, then the coverage gate of the CI `coverage` job (`tools/coversummary`, thresholds and exclusions in `.coverage.json`), followed by the coverage of every resource and data source file, least covered first. The gate is a required check with three blocking rules and one monitored one, measured on the Go files of the module outside the test-helper packages, `main.go` and `tools/`:
+
+- **Diff**: at least 75% of the executable statements a pull request adds or changes (non-test Go files) are covered by unit tests. Write the tests with the code; `httptest` fakes and `resource.UnitTest` need no credential.
+- **Ratchet**: the total stays at or above `.coverage-baseline` minus 0.5 point. When a pull request raises the total, the job summary gives the new value to commit in `.coverage-baseline`. Lowering it is possible in the pull request that needs it, with a reason reviewers accept.
+- **Floor**: once the baseline reaches 80%, it cannot go back under it, which keeps the total at 79.5% or more (80 minus the tolerance).
+- **Packages** (monitored, not enforced): the job summary lists every package with its coverage and its distance to 80%, least covered first. `package_min` in `.coverage.json` is `null`; setting it would make every package stay at that value or more, and no pull request is planned for it.
+
+Locally, `make cover` compares the working tree, as the tests profile it, with its merge base with `origin/main` (`COVER_BASE=<ref>` to change it): committed and uncommitted changes count, in tracked files only (`git add -N` a new file for the diff rule to see it). `go test -cover` needs Go's `covdata` tool, missing from the toolchains `GOTOOLCHAIN` downloads (`go: no such tool "covdata"`); see the `covdata` note in CLAUDE.md.
 
 ### Run acceptance tests
 
@@ -115,6 +137,16 @@ make terraform-test
 ```
 
 Requires both `ANTHROPIC_API_KEY` and `ANTHROPIC_ADMIN_API_KEY` to be set (some tests exercise Admin API resources).
+
+Three Terraform checks need no credentials and no network beyond downloading Go modules. They run on every pull request (`.github/workflows/terraform.yml`):
+
+```bash
+make terraform-fmt-check   # terraform fmt -check -diff -recursive
+make terraform-validate    # terraform validate in every example directory, against the provider just built
+make terraform-test-mock   # the native test files that use mock_provider
+```
+
+`make terraform-test-mock` selects every test file containing a `mock_provider` block, so such a file must not need credentials.
 
 ## Pull Request Process
 
@@ -146,27 +178,32 @@ For GitHub to show **Verified**, add the key's public half under your account *S
 
 ## Checklists for contributions
 
-- [ ] Add [semantics prefix](#semantic-pull-requests) to your commits
+- [ ] PR title follows [Conventional Commits](#conventional-commits) (checked by CI)
 - [ ] PR title and description written in English
 - [ ] Run `make` (fmt + lint + test + install + generate)
 - [ ] Run pre-commit hooks `pre-commit run -a`
 - [ ] CI is passing
 
-## Semantic Pull Requests
+## Conventional Commits
 
-To generate changelog, Pull Requests and Commit messages must follow [conventional commits](https://www.conventionalcommits.org/en/v1.0.0/) specs below:
+Pull requests are squash-merged: the PR title becomes the subject of the commit on `main`, and the PR description its body. [semantic-release](https://semantic-release.gitbook.io/semantic-release/) reads that commit to choose the next version and write the release notes, so the PR title must follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `<type>[(scope)]: <subject>`, for example `feat(agents): add execution_identity`. The `pr-title` check enforces it on every pull request, and again in the merge queue on the squash commit, so an edit made to the title or description after the check is caught there. The commits inside a pull request do not reach `main`; the optional `commit-msg` hook below keeps them in the same format anyway.
 
-- `feat:` for new features
-- `fix:` for bug fixes
-- `docs:` for documentation and examples
-- `refactor:` for code refactoring
-- `test:` for tests
-- `ci:` for CI purpose
-- `chore:` for chores stuff
+| Type | Use it for | Release |
+|---|---|---|
+| `feat` | a new resource, data source, attribute or behaviour | minor |
+| `fix` | a bug fix; Renovate also uses `fix(deps)` for Go module and Go toolchain updates, which change the shipped binary | patch |
+| `perf`, `refactor`, `build` | performance, refactoring, build changes | patch |
+| `docs` | documentation and examples: the Terraform Registry only shows the docs of a released version | patch |
+| `test`, `ci`, `style`, `chore` | tests, CI, formatting, tooling; Renovate uses `chore(deps)` for CI actions, pre-commit hooks and mise tools | none |
+| `Revert "<title>"` (GitHub's revert button), `revert: <subject>` | undoing a merged pull request; the description needs a `This reverts commit <sha>.` line, with the hash of the commit reverted on `main` (the commit of GitHub's revert branch carries it), or semantic-release reads no revert | patch |
 
-We use the `chore` prefix to generate a new release and for changelog generation (the label '[skip ci]' allows us to skip CI). It can be used for `chore: update changelog` commit message by example.
+`build`, `refactor` and `docs` release by choice of this repository (`releaseRules` in `.releaserc`); the others follow the defaults of `@semantic-release/commit-analyzer`. The `chore(release): <version>` commits on `main` are written by semantic-release itself after each release, to update `CHANGELOG.md`: a `chore` commit never triggers a release.
 
-We squash-merge PRs. The title of the PR is the commit title (commit type + scope + short description) and the description of the PR is the commit body. A `deps` scope never cuts a major release, whatever the body says (`RELEASE.md`): give a breaking dependency migration another scope, such as `feat(sdk)!:`.
+A breaking change is marked by `!` after the type, and by nothing else (see the `commit-message` check below). semantic-release also takes a `!` before `: ` that follows any later `)` of the title as that mark, so `chore(ci): refuse feat(api)!: titles` is breaking. The `pr-title` check refuses such a title on pull requests to `main`, except the `major/<version>` release PR, which is merged with a merge commit: breaking changes go through the staging branch described in [RELEASE.md](RELEASE.md#major-versions). A `deps` scope never cuts a major release, whatever the body says (`RELEASE.md`): give a breaking dependency migration another scope, such as `feat(sdk)!:`.
+
+To check your own commit messages locally, `pre-commit install` also installs a `commit-msg` hook ([conventional-pre-commit](https://github.com/compilerla/conventional-pre-commit)) that rejects a message outside these types. It also rejects the `Revert "<subject>"` message that `git revert` writes, which the `pr-title` check accepts as a PR title: reword the subject as `revert: <subject>`, keeping the `This reverts commit <sha>.` line, or commit with `--no-verify`.
+
+Because the description becomes part of the commit, the `commit-message` check reads it, on every edit and again in the merge queue (`RELEASE.md`, "What a commit message may say"). Only the `!` of the title marks a breaking change: a `BREAKING CHANGE:` line in the description is ignored by the release under a title without it, and the check fails on a description line that opens with those words. It also fails on a skip directive such as `[skip ci]` anywhere in the title or the description, even quoted, and on a `This reverts commit <hash>` trailer under a title that is not a revert. Reword the line to pass.
 
 ## Dependency Updates
 

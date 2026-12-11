@@ -60,7 +60,8 @@ provider "anthropic" {
 
   aws = {
     region = "us-west-2"
-    # Credentials: the AWS default chain, or profile / access_key.
+    # Credentials: the AWS default chain, or profile / access_key / shared_config_files,
+    # optionally with assume_role to assume a role in the account of the workspace.
   }
 }
 
@@ -87,6 +88,44 @@ resource "anthropic_agent" "triage" {
 ```
 
 A resource the gateway does not serve (`anthropic_invite`, `anthropic_api_key`, the Workload Identity Federation resources, among others) fails at plan time with an error naming the platform; the "Availability by platform" table of the [provider page](https://registry.terraform.io/providers/ippontech/anthropic/latest/docs) lists them.
+
+### Authenticating with an AWS role
+
+When the identity Terraform starts with is not in the account that holds the workspace, assume a role there with `assume_role`. The provider resolves the starting credentials (the default chain, `profile`, `access_key` and `secret_key`, or `shared_config_files`), assumes the role, and signs every request with the role's temporary credentials, as the `aws` provider's `assume_role` does. The role is the principal of [section 3](#3-iam-permissions-of-the-terraform-principal): it also needs `sts:GetWebIdentityToken` and `sts:TagGetWebIdentityToken`, which the gateway calls on its behalf (a request without them fails with `not authorized to perform: sts:GetWebIdentityToken`).
+
+With HCP Terraform dynamic credentials, the run's AWS identity is available in a shared config file. HCP Terraform passes its path in the `shared_config_file` attribute of the `tfc_aws_dynamic_credentials` variable, which HashiCorp documents for [additional provider configurations](https://developer.hashicorp.com/terraform/cloud-docs/dynamic-provider-credentials/aws-configuration#specifying-multiple-configurations). This is the setup that was tested. Pass that path in `shared_config_files`:
+
+```hcl
+variable "tfc_aws_dynamic_credentials" {
+  description = "Object containing AWS dynamic credentials configuration"
+  type = object({
+    default = object({
+      shared_config_file = string
+    })
+    aliases = map(object({
+      shared_config_file = string
+    }))
+  })
+}
+
+provider "anthropic" {
+  workspace_id = var.signup_workspace_id
+
+  aws = {
+    region              = "us-west-2"
+    shared_config_files = [var.tfc_aws_dynamic_credentials.default.shared_config_file]
+    assume_role = {
+      role_arn = "arn:aws:iam::123456789012:role/terraform-claude-platform"
+    }
+  }
+}
+```
+
+~> **Hard limit: an apply must finish within one hour.** The HCP Terraform run identity is itself a role, so the role `assume_role` assumes from it is a chained role, which AWS caps at one hour whatever `duration` or the role's maximum session duration says (a longer `duration` is refused by AWS). The provider resolves the credentials once, when it is configured, and never refreshes them during the run: an apply that runs longer fails mid-run with an expired token and leaves the resources it had not reached yet unchanged, with the state holding only what was applied before. Split a long apply into smaller runs. The same limit applies to any chain, such as starting credentials from an SSO session or another assumed role.
+
+With `shared_config_files`, the named files are the only AWS shared configuration files read: credentials come from `profile`, or else the `default` profile, of those files, never from `~/.aws/credentials`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_PROFILE` or credentials exported in the environment (`AWS_ACCESS_KEY_ID`, `AWS_WEB_IDENTITY_TOKEN_FILE`). A profile without credentials of its own still falls back, as in the AWS SDK, to ECS container credentials or the EC2 instance metadata service. The list must name at least one file; a missing or unreadable file fails the run instead of being skipped, and a leading `~/` (`~\` on Windows) is the home directory. The credentials are resolved once, when the provider is configured, and not refreshed, so an apply must finish within their lifetime: the provider refuses credentials with less than 5 minutes left. A profile of those files that assumes a role itself should set `duration_seconds`, since the AWS SDK otherwise asks for 15 minutes.
+
+`assume_role` takes `role_arn` (required), `session_name` (default `terraform-provider-anthropic`, 2 to 64 letters, digits and characters among `+=,.@_-`), `external_id` and `duration` (a duration string such as `"1h"` or `"45m"`, from 15 minutes to 12 hours, default `"1h"`), named as in the `aws` provider's `assume_role`. A `duration` over one hour only helps when the starting credentials are not a role's, such as an IAM user's keys. `assume_role` conflicts with `api_key`.
 
 ## 3. IAM permissions of the Terraform principal
 

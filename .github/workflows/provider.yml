@@ -14,7 +14,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -44,6 +44,10 @@ jobs:
 
       - name: Check go.mod tidiness
         run: make tidy-check
+
+      # Fails if a module in the module cache changed after it was downloaded.
+      - name: Verify module checksums
+        run: go mod verify
 
       # .golangci.yml compares with origin/main; a pull request into another
       # branch (major/2.0.0) is compared with its own target instead, or the
@@ -78,14 +82,19 @@ jobs:
       - name: Run the standard linters on the whole tree
         run: golangci-lint run --no-config
 
-  test:
+  # The complexity ratchet (tools/complexity, `make complexity`): every function
+  # in the non-test Go files under internal/ scores 20 or less in cognitive
+  # complexity, unless it already scored more at the merge base and its score
+  # did not rise. Nothing is committed: once no function on main scores above
+  # 20, the cap is absolute. A required check: it fails, it does not warn.
+  complexity:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -93,6 +102,54 @@ jobs:
             github.com:443
             proxy.golang.org:443
             release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+
+      # The whole history, so that the merge base exists.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+
+      # The ratchet's own tests: tools/ is a separate module, which the root
+      # `go test ./...` of the test job does not reach.
+      - name: Test the complexity ratchet
+        run: go test -C tools ./complexity
+
+      # The base is the merge queue entry's base commit, or, on a pull
+      # request, the first parent of the merge commit checked out.
+      # pull_request.base.sha is not guaranteed to be that commit: against an
+      # older one, a function a later refactoring brought under 20 would still
+      # count as above the cap at the merge base, and could rise back over it.
+      - name: Complexity ratchet
+        env:
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base="${MERGE_GROUP_BASE_SHA:-$(git rev-parse HEAD^1)}"
+          make --no-print-directory complexity COMPLEXITY_BASE="${base}" >> "${GITHUB_STEP_SUMMARY}"
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # No version check call to checkpoint-api.hashicorp.com.
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            releases.hashicorp.com:443
             storage.googleapis.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,11 +160,45 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      # The Terraform version of mise.toml, as in the generate job and in
+      # terraform.yml: without terraform_version the action installs the
+      # latest release at run time, which no Renovate pull request and no
+      # maintainer has looked at, and which could turn this job red on every
+      # pull request with no change in the repository.
+      - name: Read the Terraform version pinned in mise.toml
+        id: terraform-version
+        run: |
+          version=$(sed -n 's/^terraform = "\(.*\)"$/\1/p' mise.toml)
+          [ -n "${version}" ] || { echo "::error file=mise.toml::no terraform version found"; exit 1; }
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      # resource.UnitTest runs the Terraform CLI against an httptest fake of
+      # the API. The wrapper would interfere with terraform-exec's output.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
       - name: Build
         run: make build
 
       - name: Run unit tests
-        run: make test
+        run: make test COVERPROFILE=coverage.out
+
+      # The coverage job below enforces the gate on this profile.
+      - name: Upload coverage profile
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 14
+
+      # The coverage summary's own tests: tools/ is a separate module, which
+      # the root `go test ./...` above does not reach.
+      - name: Test the coverage summary
+        run: go test -C tools ./coversummary
 
   generate:
     runs-on: ubuntu-latest
@@ -116,7 +207,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -136,7 +227,19 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      # The Terraform version of mise.toml, as in terraform.yml: without
+      # terraform_version the action installs the latest release at run time,
+      # which no Renovate pull request and no maintainer has looked at.
+      - name: Read the Terraform version pinned in mise.toml
+        id: terraform-version
+        run: |
+          version=$(sed -n 's/^terraform = "\(.*\)"$/\1/p' mise.toml)
+          [ -n "${version}" ] || { echo "::error file=mise.toml::no terraform version found"; exit 1; }
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
 
       - name: Run generate
         run: make generate
@@ -144,3 +247,63 @@ jobs:
       - name: Check for uncommitted changes
         run: |
           git diff --exit-code || (echo "Running 'make generate' produced changes. Please run it locally and commit the result." && exit 1)
+
+  # The coverage gate (.coverage.json, tools/coversummary): at least 75% of the
+  # statements a pull request changes are covered, the total stays at or above
+  # .coverage-baseline minus the tolerance, and the baseline never goes back
+  # under 80% once it reaches it. A required check: it fails, it does not
+  # warn. The summary also lists each package's coverage, enforced only once
+  # package_min is set in .coverage.json.
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+
+      # The whole history, so that the base commit and the merge base exist.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+
+      # The gate's own tests: tools/ is a separate module, which the root
+      # `go test ./...` of the test job does not reach.
+      - name: Test the coverage gate
+        run: go test -C tools ./...
+
+      # The base is the merge queue entry's base commit, or, on a pull
+      # request, the first parent of the merge commit the test job measured
+      # (pull_request.base.sha is not guaranteed to be that commit: an older
+      # one would bring other pull requests' code into the diff).
+      # The diff rule reads the lines the change adds or modifies; the floor
+      # rule reads the base branch's baseline, absent until this gate lands.
+      - name: Coverage gate
+        env:
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base="${MERGE_GROUP_BASE_SHA:-$(git rev-parse HEAD^1)}"
+          git diff --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --unified=0 --no-color "${base}...HEAD" > "${RUNNER_TEMP}/changes.diff"
+          git show "${base}:.coverage-baseline" > "${RUNNER_TEMP}/base-baseline" 2> /dev/null || rm -f "${RUNNER_TEMP}/base-baseline"
+          go run -C tools ./coversummary -config ../.coverage.json \
+            -diff "${RUNNER_TEMP}/changes.diff" -base-baseline "${RUNNER_TEMP}/base-baseline" \
+            ../coverage.out >> "${GITHUB_STEP_SUMMARY}"

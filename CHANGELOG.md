@@ -1,3 +1,41 @@
+## [1.97.0](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.96.1...v1.97.0) (2026-12-08)
+
+### ✨ Features
+
+* **aws:** assume a role and read shared config files ([#602](https://github.com/ippontech/terraform-provider-anthropic/issues/602)) ([454bbf1](https://github.com/ippontech/terraform-provider-anthropic/commit/454bbf1d47685a1ed4883d94909d387e5e74d840)), closes [#601](https://github.com/ippontech/terraform-provider-anthropic/issues/601)
+
+### 🐛 Bug Fixes
+
+* **deps:** update go dependencies ([#568](https://github.com/ippontech/terraform-provider-anthropic/issues/568)) ([d161883](https://github.com/ippontech/terraform-provider-anthropic/commit/d1618838ddf940aba4367ea71654c2719628566a))
+* **skill:** refuse symbolic links and special files in a skill bundle upload ([#615](https://github.com/ippontech/terraform-provider-anthropic/issues/615)) ([2ffd4e2](https://github.com/ippontech/terraform-provider-anthropic/commit/2ffd4e28e2dc8459327699df5852b590b5f65ae8))
+
+### 📚 Documentation
+
+* bind GitLab CI federation rules to immutable project and namespace IDs ([#621](https://github.com/ippontech/terraform-provider-anthropic/issues/621)) ([81e52a4](https://github.com/ippontech/terraform-provider-anthropic/commit/81e52a4ec7ca3f8c9bb3aefe544194c006712218))
+
+## [1.96.1](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.96.0...v1.96.1) (2026-12-07)
+
+### 🐛 Bug Fixes
+
+* **agent:** restore multiagent reference versions pinned outside Terraform ([#619](https://github.com/ippontech/terraform-provider-anthropic/issues/619)) ([d073a9f](https://github.com/ippontech/terraform-provider-anthropic/commit/d073a9fff9dc4b4cf5b0c66a04ef55374608cbd3))
+* **deployment:** pass repository tokens through a write-only attribute ([#595](https://github.com/ippontech/terraform-provider-anthropic/issues/595)) ([d732379](https://github.com/ippontech/terraform-provider-anthropic/commit/d7323791a81d7d9a28ed7a861fcfaea8b22397df))
+* **plugin:** stat source_dir entries from the verified directory handle ([#618](https://github.com/ippontech/terraform-provider-anthropic/issues/618)) ([8b8d48a](https://github.com/ippontech/terraform-provider-anthropic/commit/8b8d48aa24505b880a18f1cd2fe33805d7a0f457))
+* replace the retired claude-sonnet-4-5 in the model examples ([#613](https://github.com/ippontech/terraform-provider-anthropic/issues/613)) ([0ce1b4e](https://github.com/ippontech/terraform-provider-anthropic/commit/0ce1b4e6d2e8bb8c52eca81d891769f8e9bc8e6c))
+
+### 📚 Documentation
+
+* bind GitHub Actions federation rules to immutable repository IDs ([#611](https://github.com/ippontech/terraform-provider-anthropic/issues/611)) ([28dd469](https://github.com/ippontech/terraform-provider-anthropic/commit/28dd469e5cb095f81074eab262dccbb1de763385))
+
+## [1.96.0](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.95.1...v1.96.0) (2026-11-21)
+
+### ✨ Features
+
+* **provider:** use the org:admin bearer for Admin API resources without admin_api_key ([#589](https://github.com/ippontech/terraform-provider-anthropic/issues/589)) ([12f1c0a](https://github.com/ippontech/terraform-provider-anthropic/commit/12f1c0aa931f5021112f41d9558629515a82e0ec))
+
+### 🐛 Bug Fixes
+
+* **deps:** update module golang.org/x/crypto to v0.59.0 [security] ([#579](https://github.com/ippontech/terraform-provider-anthropic/issues/579)) ([2d5c525](https://github.com/ippontech/terraform-provider-anthropic/commit/2d5c5257905509730a721442fe8be7ef4b190b31))
+
 ## [1.95.1](https://github.com/ippontech/terraform-provider-anthropic/compare/v1.95.0...v1.95.1) (2026-11-18)
 
 ### 🐛 Bug Fixes

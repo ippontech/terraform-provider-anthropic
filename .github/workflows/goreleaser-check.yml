@@ -14,7 +14,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -37,8 +37,8 @@ jobs:
       - name: Install GoReleaser
         env:
           # renovate: datasource=github-releases depName=goreleaser/goreleaser
-          GORELEASER_VERSION: v2.20.0
-          GORELEASER_SHA256: d2483159e6007f814132cb56635ad30a70013dbeb813d6033a7e01adf6ae108c
+          GORELEASER_VERSION: v2.20.4
+          GORELEASER_SHA256: 3b12cc7a097300fdb48ab71acb594a18050161a59be59fa63f688322bf082fe7
         run: |
           set -euo pipefail
           install_dir="${RUNNER_TEMP}/goreleaser"
