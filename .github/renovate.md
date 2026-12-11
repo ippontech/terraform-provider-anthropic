@@ -186,7 +186,10 @@ release that passes the three-day `minimumReleaseAge` unnoticed would otherwise 
 the next commit. A maintainer reads the release notes before merging.
 
 The Terraform CLI and poutine pins of `mise.toml` were already reviewed, in their own groups (see
-[Release tooling](#release-tooling) and [Custom managers](#custom-managers)).
+[Release tooling](#release-tooling) and [Custom managers](#custom-managers)). golangci-lint gets a
+reviewed `golangci-lint` group too, holding both its `mise.toml` pin and its `provider.yml` pin:
+otherwise the CI pin would automerge in the `CI tool versions` group while the `mise.toml` one waits,
+and CI would lint with a newer golangci-lint than `make lint` and the pre-commit hooks.
 
 ## Go version
 
