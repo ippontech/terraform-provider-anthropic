@@ -91,6 +91,22 @@
       "fetchChangeLogs": "pr"
     },
     {
+      "description": "The pre-commit hooks and the mise tools (Go, golangci-lint, GoReleaser) run on maintainer workstations, where mise exports .env, Admin API key included, into every process started in the checkout: git commit, pre-commit run and mise install execute them with those keys, and no CI job runs them first. Never automerged, whatever the update type, so a maintainer decides on each one before it reaches a workstation; the three-day minimumReleaseAge is no review. The golangci-lint, Terraform CLI and poutine pins of mise.toml are held by their own rules below.",
+      "matchManagers": ["pre-commit", "mise"],
+      "automerge": false,
+      "fetchChangeLogs": "pr"
+    },
+    {
+      "description": "golangci-lint is pinned in mise.toml (mise manager, depName golangci-lint), which make lint and the pre-commit hooks run on maintainer workstations, and in provider.yml (custom.regex, depName golangci/golangci-lint), which the CI lint job runs. Left apart, the provider.yml pin would automerge in the CI tool versions group while the mise.toml one waits for review under the rule above, and CI would lint with a newer golangci-lint than make lint, reporting findings a local run does not. Both move in this group's single reviewed PR. Bump gocognit in tools/go.mod (its own rule below) with the golangci-lint release that ships it.",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchDepNames": ["golangci-lint", "golangci/golangci-lint"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint",
+      "automerge": false,
+      "fetchChangeLogs": "pr",
+      "semanticCommitType": "chore"
+    },
+    {
       "description": "tflint is installed from a pinned release zip whose sha256 is hardcoded next to the version (security.yml); Renovate can bump the version but not the hash, so its PR always fails the tflint job until TFLINT_SHA256 is updated by hand. Never automerge it (#241 was merged with the job red).",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["terraform-linters/tflint"],
