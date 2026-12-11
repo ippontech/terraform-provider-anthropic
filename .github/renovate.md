@@ -34,7 +34,7 @@ shows its recent runs and their logs.
 | `postUpdateOptions` | `gomodTidy`: Renovate runs `go mod tidy` after bumping a Go module, so the `go.sum` entries of the transitive dependencies the bump pulls in are written too. Without it a bump of a module with new requirements (the `[SECURITY]` PRs on `tools/go.mod` of 2026-10, #501 to #505) leaves a `go.sum` that `go` rejects with `missing go.sum entry`, and every job that builds the module fails ([docs](https://docs.renovatebot.com/configuration-options/#postupdateoptions)). `go mod tidy` would also drop the root `toolchain` line if it were not newer than the `go` line (see [Go version](#go-version)), so keep it newer |
 | `enabledManagers` | `github-actions`, `gomod`, `mise`, `pre-commit`, `custom.regex`, `npm` |
 | `customManagers` | Two regex managers, see [Custom managers](#custom-managers) below |
-| `packageRules` | One grouped PR per manager, automerge for `minor` / `patch` / `pin` / `digest` updates after a 3-day `minimumReleaseAge` cooldown, except release tooling and the root `go.mod` (see [Release tooling](#release-tooling) and [Go modules](#go-modules)), plus a version hold on the Anthropic Go SDK's next major and a PR of its own for its minor releases (see [Version holds](#version-holds)) |
+| `packageRules` | One grouped PR per manager, automerge for `minor` / `patch` / `pin` / `digest` updates after a 3-day `minimumReleaseAge` cooldown, except release tooling, the root `go.mod`, the pre-commit hooks and the mise tools (see [Release tooling](#release-tooling), [Go modules](#go-modules) and [Workstation tools](#workstation-tools)), plus a version hold on the Anthropic Go SDK's next major and a PR of its own for its minor releases (see [Version holds](#version-holds)) |
 
 Two of these entries are less obvious than they look:
 
@@ -171,6 +171,22 @@ ships"): the review takes place before the new code runs next to the keys, and b
 automerging: no job that holds a secret builds it. It cannot share the `Go dependencies` group, because
 Renovate automerges a grouped branch only when every update in it is automerged. Its updates are
 committed as `chore(deps)`: nothing in that module is linked into the binary, so they publish no release.
+
+## Workstation tools
+
+The `pre-commit hooks` and `mise tools` groups are never automerged, whatever the update type. Both run
+on maintainer workstations rather than in CI: `git commit` and `pre-commit run -a` execute the hook
+repositories of `.pre-commit-config.yaml` at the `rev:` Renovate wrote, and `mise install` downloads
+the Go, golangci-lint and GoReleaser versions of `mise.toml`. `mise.toml` loads `.env` (`[env] _.file`),
+so every process started in the checkout, these included, has the local keys in its environment, the
+Admin API key among them, which reaches the whole organization since there is no test organization
+(#58). No CI job runs these versions before a merge: CI installs its own tools from pins of its own
+(golangci-lint in `provider.yml`, hash-checked downloads in `security.yml`), and Go from `go.mod`. A
+release that passes the three-day `minimumReleaseAge` unnoticed would otherwise run with those keys on
+the next commit. A maintainer reads the release notes before merging.
+
+The Terraform CLI and poutine pins of `mise.toml` were already reviewed, in their own groups (see
+[Release tooling](#release-tooling) and [Custom managers](#custom-managers)).
 
 ## Go version
 
