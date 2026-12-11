@@ -31,12 +31,14 @@ permissions: {}
 # anyway fails the next run at "Install Node.js", before the App token is minted).
 env:
   # renovate: datasource=node-version depName=node
-  NODE_VERSION: 26.13.1
-  NODE_SHA256: 518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
+  NODE_VERSION: 26.14.0
+  NODE_SHA256: a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c
 
 # Release runs wait for one another, without sharing the push runs' group (see the job below): a
 # manual or retry run started during another release would otherwise run a second live test that
-# releases nothing.
+# releases nothing. `cancel-in-progress: false` binds this workflow's own runs only: any run of the
+# repository can name this group, which is why fork pull request runs wait for a maintainer's
+# approval (RELEASE.md, "Fork pull requests").
 concurrency:
   group: semantic-release
   cancel-in-progress: false
@@ -48,6 +50,14 @@ jobs:
   # commit analyzer, run with the .releaserc configuration by next-release.mjs, so the two cannot
   # drift apart (a `--dry-run` of semantic-release would need the App token: it checks that it may
   # push before any plugin runs).
+  #
+  # A major is never cut unattended: when the analyzer answers `major`, the run goes on only if the
+  # repository variable MAJOR_RELEASE_CONFIRMED holds the major about to be cut (`2` for v2.0.0),
+  # and fails here otherwise, before the live tests and before the App token exists. The answer
+  # comes from commit messages, which are pull request titles and descriptions: the tag of a major
+  # cannot be deleted (tag ruleset), so a maintainer confirms it. A variable, not a
+  # workflow_dispatch input (checkov CKV_GHA_7 keeps those empty): it names one major, so it
+  # confirms nothing once that major is out.
   pending:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -58,7 +68,7 @@ jobs:
     steps:
       # nodejs.org: the Node.js release archive, installed by the "Install Node.js" step below.
       - name: Harden runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -94,6 +104,7 @@ jobs:
         id: check
         env:
           SCHEDULE: ${{ github.event.schedule }}
+          MAJOR_CONFIRMED: ${{ vars.MAJOR_RELEASE_CONFIRMED }}
         run: |
           set -euo pipefail
           # Two lines on stdout, `last_tag=` and `release_type=`; the analysis log on stderr. Read
@@ -102,6 +113,15 @@ jobs:
           analysis=$(node .github/semantic-release/next-release.mjs)
           last=$(sed -n 's/^last_tag=//p' <<< "${analysis}")
           type=$(sed -n 's/^release_type=//p' <<< "${analysis}")
+          if [ "${type}" = major ]; then
+            last_major=$(sed -E 's/^v([0-9]+)\..*$/\1/' <<< "${last:-v0.0.0}")
+            next_major=$((last_major + 1))
+            if [ "${MAJOR_CONFIRMED}" != "${next_major}" ]; then
+              echo "::error title=Unconfirmed major release::A commit since ${last:-the first commit} cuts version ${next_major}.0.0. Nothing is released until a maintainer sets the repository variable MAJOR_RELEASE_CONFIRMED to ${next_major}, or reverts the commit (RELEASE.md, Major versions)."
+              echo "Release type since ${last:-the first commit}: major (${next_major}.0.0), not confirmed. Nothing is released." >> "${GITHUB_STEP_SUMMARY}"
+              exit 1
+            fi
+          fi
           release=true
           if [ "${type}" = none ]; then
             release=false
@@ -155,7 +175,7 @@ jobs:
     steps:
       # nodejs.org: the Node.js release archive, installed by the "Install Node.js" step below.
       - name: Harden runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -192,7 +212,7 @@ jobs:
       # runs while packages are installed can read it, and checkout did not persist it in git config.
       - name: Generate app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.SEMREL_APP_ID }}
           private-key: ${{ secrets.SEMREL_APP_PRIVATE_KEY }}

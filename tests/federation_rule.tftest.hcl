@@ -33,7 +33,12 @@ run "federation_rule_plan_validates_schema" {
   }
 
   assert {
-    condition     = anthropic_federation_rule.gha_deploy.match.subject_prefix == "repo:my-org/my-repo:ref:refs/heads/main"
+    condition     = anthropic_federation_rule.gha_deploy.match.subject_prefix == "repo:my-org@12345678/my-repo@123456789:ref:refs/heads/main"
     error_message = "Expected match.subject_prefix to pin the main branch."
+  }
+
+  assert {
+    condition     = anthropic_federation_rule.gha_deploy.match.claims.repository_id == "123456789" && anthropic_federation_rule.gha_deploy.match.claims.repository_owner_id == "12345678"
+    error_message = "Expected match.claims to pin the repository and owner IDs, which a re-registered owner/repo name does not carry."
   }
 }

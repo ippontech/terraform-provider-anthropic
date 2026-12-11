@@ -91,11 +91,37 @@
       "fetchChangeLogs": "pr"
     },
     {
+      "description": "The pre-commit hooks and the mise tools (Go, golangci-lint, GoReleaser) run on maintainer workstations, where mise exports .env, Admin API key included, into every process started in the checkout: git commit, pre-commit run and mise install execute them with those keys, and no CI job runs them first. Never automerged, whatever the update type, so a maintainer decides on each one before it reaches a workstation; the three-day minimumReleaseAge is no review. The golangci-lint, Terraform CLI and poutine pins of mise.toml are held by their own rules below.",
+      "matchManagers": ["pre-commit", "mise"],
+      "automerge": false,
+      "fetchChangeLogs": "pr"
+    },
+    {
+      "description": "golangci-lint is pinned in mise.toml (mise manager, depName golangci-lint), which make lint and the pre-commit hooks run on maintainer workstations, and in provider.yml (custom.regex, depName golangci/golangci-lint), which the CI lint job runs. Left apart, the provider.yml pin would automerge in the CI tool versions group while the mise.toml one waits for review under the rule above, and CI would lint with a newer golangci-lint than make lint, reporting findings a local run does not. Both move in this group's single reviewed PR. Bump gocognit in tools/go.mod (its own rule below) with the golangci-lint release that ships it.",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchDepNames": ["golangci-lint", "golangci/golangci-lint"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint",
+      "automerge": false,
+      "fetchChangeLogs": "pr",
+      "semanticCommitType": "chore"
+    },
+    {
       "description": "tflint is installed from a pinned release zip whose sha256 is hardcoded next to the version (security.yml); Renovate can bump the version but not the hash, so its PR always fails the tflint job until TFLINT_SHA256 is updated by hand. Never automerge it (#241 was merged with the job red).",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["terraform-linters/tflint"],
       "automerge": false,
       "fetchChangeLogs": "pr"
+    },
+    {
+      "description": "gocognit in tools/go.mod is the scorer of the complexity ratchet (tools/complexity), which promises the scores golangci-lint's gocognit gives: golangci-lint v2.15.0 builds with gocognit v1.3.0, the version pinned there. Out of the automerged Go tools module group and never automerged: a bump passes the complexity job on its own (base and head are scored with the same version), so move it only with the golangci-lint release that ships the same gocognit.",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["tools/go.mod"],
+      "matchDepNames": ["github.com/uudashr/gocognit"],
+      "groupName": "gocognit",
+      "groupSlug": "gocognit",
+      "automerge": false,
+      "semanticCommitType": "chore"
     },
     {
       "description": "Release tooling runs next to the release credentials: the semantic-release App token, which bypasses the main ruleset, and the GPG key that signs the Registry checksums. The actions of testacc.yml run next to the acctest keys, on every push to main. Their updates get their own group and are never automerged, whatever the update type, so a maintainer reviews each one. Matched by file, so it covers the semantic-release packages and their lockfile (npm) and the actions those three workflows use (github-actions); GoReleaser (custom.regex), declared in goreleaser-release.yml too, is moved out of this group by the next rule, which matches it by name and comes later; the same action in other workflows keeps its usual automerged group. A new workflow whose jobs read any secret other than GITHUB_TOKEN, or run in a protected environment, joins this list. The commit type is forced to chore: the npm manager gives the semantic-release packages the dependencies depType, which config:recommended would title fix(deps), and a fix title would publish a provider patch release for a tooling bump.",
@@ -117,6 +143,16 @@
       "matchDepNames": ["goreleaser/goreleaser"],
       "groupName": "GoReleaser",
       "groupSlug": "goreleaser",
+      "automerge": false,
+      "fetchChangeLogs": "pr",
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "The Terraform CLI is pinned in mise.toml (mise manager, depName terraform), which terraform.yml reads to install the CLI on every pull request, and twice in testacc.yml (custom.regex, depName hashicorp/terraform) next to TERRAFORM_SHA256. Left to their own groups the two drift: the mise one automerges after three days while the testacc.yml one waits in the release tooling group for its hash. Both move in this group's single reviewed PR, so the offline checks of a pull request and the live tests on main run the same Terraform; it goes red in the terraform-digest job of security.yml until a maintainer sets TERRAFORM_SHA256 in both jobs of testacc.yml, and being a group of its own that red check holds back no other release tooling update. After the release tooling rule, which matches testacc.yml by file.",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchDepNames": ["terraform", "hashicorp/terraform"],
+      "groupName": "Terraform CLI",
+      "groupSlug": "terraform-cli",
       "automerge": false,
       "fetchChangeLogs": "pr",
       "semanticCommitType": "chore"
@@ -151,10 +187,35 @@
       "allowedVersions": "<9.0.0"
     },
     {
-      "description": "poutine is installed in security.yml from a pinned release archive whose sha256 is hardcoded next to the version, exactly like tflint above: Renovate bumps the version but not the hash, so never automerge it.",
-      "matchManagers": ["custom.regex"],
-      "matchDepNames": ["boostsecurityio/poutine"],
-      "automerge": false
+      "description": "poutine is pinned in mise.toml (mise manager, depName github:boostsecurityio/poutine), which the pre-commit hook runs, and in security.yml (custom.regex, depName boostsecurityio/poutine), installed from a release archive whose sha256 is hardcoded next to the version, exactly like tflint above: Renovate bumps the version but not the hash, so never automerge it. Both pins move in this group's single reviewed PR, so the hook and the CI job run the same poutine; being a group of its own, its red hash check, until a maintainer sets POUTINE_SHA256, holds back no other CI tool version (golangci-lint, govulncheck).",
+      "matchManagers": ["mise", "custom.regex"],
+      "matchDepNames": ["boostsecurityio/poutine", "github:boostsecurityio/poutine"],
+      "groupName": "poutine",
+      "groupSlug": "poutine",
+      "automerge": false,
+      "fetchChangeLogs": "pr",
+      "semanticCommitType": "chore"
+    },
+    {
+      "description": "Temporary, added 2026-12-07: no HashiCorp update is automerged, whatever its manager or update type (the hashicorp/setup-terraform action, the github.com/hashicorp modules of tools/go.mod; the root go.mod and the Terraform CLI were already reviewed). Security researchers reported on 2026-12-07 that secrets were taken from the CI of hashicorp repositories on 2026-12-05, release signing keys and GitHub tokens apparently among them, and HashiCorp has confirmed neither the scope nor a rotation: until it does, a valid signature or a tag pushed by a HashiCorp account does not prove a release is legitimate, and the three-day minimumReleaseAge is no review. A maintainer checks each one against HashiCorp's changelog and announcements before merging. After every other rule, so that none turns automerge back on. Remove it, and the two rules below, once HashiCorp has confirmed the rotation (.github/renovate.md, section \"Temporary holds\").",
+      "matchDepNames": ["/^(github\\.com/)?hashicorp//"],
+      "automerge": false,
+      "fetchChangeLogs": "pr"
+    },
+    {
+      "description": "Temporary, with the rule above: the held hashicorp/setup-terraform action leaves the GitHub Actions group for a group of its own. Renovate automerges a grouped branch only when every update in it is automerged, so left there it would make every other action update wait for a maintainer. By manager, so that hashicorp/terraform (custom.regex, testacc.yml) stays in the Terraform CLI group, where it must move with the mise pin.",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["/^hashicorp//"],
+      "groupName": "HashiCorp (held)",
+      "groupSlug": "hashicorp-held"
+    },
+    {
+      "description": "Temporary, with the two rules above: the held github.com/hashicorp modules of tools/go.mod leave the automerged Go tools module group for the same group as the action, for the same reason. tools/go.mod only: in the root go.mod, where nothing is automerged, they stay in the Go dependencies PR.",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["tools/go.mod"],
+      "matchDepNames": ["/^github\\.com/hashicorp//"],
+      "groupName": "HashiCorp (held)",
+      "groupSlug": "hashicorp-held"
     }
   ]
 }

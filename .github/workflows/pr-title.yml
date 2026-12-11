@@ -18,7 +18,7 @@ jobs:
     steps:
       # The check makes no network call.
       - name: Harden runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ''
@@ -55,12 +55,11 @@ jobs:
             fi
             BASE_REF="${QUEUE_BASE_REF#refs/heads/}"
           fi
-          # The breaking-change guards below apply to pull requests to main,
+          # The breaking-change guard below applies to pull requests to main,
           # except the major/<version> release PR of this repository (RELEASE.md,
           # "Cutting the release"): it is merged with a merge commit, outside the
-          # merge queue, so neither its title nor its description becomes a
-          # commit semantic-release parses; the commits it brings carry the
-          # breaking changes.
+          # merge queue, so its title does not become a commit semantic-release
+          # parses; the commits it brings carry the breaking changes.
           guard_breaking=false
           if [[ "${BASE_REF}" == "main" && ! ( "${HEAD_REPO}" == "${REPO}" && "${HEAD_REF}" == major/* ) ]]; then
             guard_breaking=true
@@ -87,32 +86,30 @@ jobs:
             fi
             revert=true
           fi
-          # semantic-release reads a revert only when the whole commit matches
+          # The release tooling cancels a revert and the commit it names by
+          # their titles while both are unreleased (withoutRevertedPairs,
+          # .github/semantic-release/commit-message.mjs). Once that commit is
+          # released, the revert is read only when the whole message matches
           # the preset's revertPattern, ^(?:Revert|revert:)\s"?([\s\S]+?)"?\s*This
           # reverts commit (\w*)\., case-insensitive. GitHub writes that line in
           # the commit of its revert branch, not in the PR description (it
           # writes 'Reverts <owner>/<repo>#<number>'), and the description is
-          # what becomes the squash commit body.
+          # what becomes the squash commit body. This check cannot tell whether
+          # the commit is released, so it asks for the line on every revert.
           if [[ "${revert}" == true ]] && ! grep -qiE 'This reverts commit [[:alnum:]_]+\.' <<< "${BODY}"; then
-            echo "::error title=PR description::A revert needs a line 'This reverts commit <sha>.' in the description, with the commit reverted on main (the commit of GitHub's revert branch carries it): without it semantic-release reads no revert, and publishes nothing."
+            echo "::error title=PR description::A revert needs a line 'This reverts commit <sha>.' in the description, with the commit reverted on main (the commit of GitHub's revert branch carries it): without it semantic-release reads no revert of an already released commit, and publishes nothing."
             exit 1
           fi
-          # feat! / fix! on main would publish a major release. Breaking changes
-          # go to the major/<version> staging branch (RELEASE.md). The pattern is
+          # feat! / fix! on main calls for a major release, which the release
+          # run then refuses until the commit is reverted or the major confirmed
+          # (RELEASE.md, "What a commit message may say"). Breaking changes go
+          # to the major/<version> staging branch. A BREAKING CHANGE line of the
+          # description is the commit-message check's business. The pattern is
           # the preset's breakingHeaderPattern, ^(\w*)(?:\((.*)\))?!: (.*)$: its
           # scope is greedy, so a later ')!: ' marks the commit as breaking too,
           # as in 'chore(ci): refuse feat(api)!: titles'.
           if [[ "${guard_breaking}" == true && "${TITLE}" =~ ^[[:alnum:]_]*(\(.*\))?!:\  ]]; then
             echo "::error title=PR title::'!' before ': ', after the type or after any later ')', marks a breaking change, which must target the major/<version> staging branch, not main (see RELEASE.md, section Major versions)."
-            exit 1
-          fi
-          # The PR description becomes the squash commit body, where a
-          # BREAKING CHANGE footer would publish a major release just the same.
-          # The pattern is the notes rule of conventional-commits-parser, which
-          # semantic-release applies to every line of the body:
-          # ^[\s|*]*(BREAKING CHANGE|BREAKING-CHANGE)[:\s]+, case-insensitive.
-          if [[ "${guard_breaking}" == true ]] && grep -qiE '^[[:space:]|*]*BREAKING[ -]CHANGE[:[:space:]]' <<< "${BODY}"; then
-            echo "::error title=PR description::A line starting with 'BREAKING CHANGE' or 'BREAKING-CHANGE' (any case, after spaces or '*', followed by ':' or a space) marks a breaking change, which must target the major/<version> staging branch, not main (see RELEASE.md, section Major versions)."
             exit 1
           fi
           if [[ "${revert}" == true ]]; then

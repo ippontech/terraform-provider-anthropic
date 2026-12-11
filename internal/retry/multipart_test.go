@@ -186,8 +186,8 @@ func TestMultipartUpload_FileOpenError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected file-open error")
 	}
-	if !strings.Contains(err.Error(), "unable to open file") {
-		t.Errorf("expected 'unable to open file' in error, got: %v", err)
+	if !strings.Contains(err.Error(), "unable to open bundle root") {
+		t.Errorf("expected 'unable to open bundle root' in error, got: %v", err)
 	}
 	if calls != 0 {
 		t.Errorf("fn called %d times, want 0 (file open failed)", calls)
