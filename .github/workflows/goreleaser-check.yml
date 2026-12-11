@@ -37,7 +37,7 @@ jobs:
       - name: Install GoReleaser
         env:
           # renovate: datasource=github-releases depName=goreleaser/goreleaser
-          GORELEASER_VERSION: v2.20.4
+          GORELEASER_VERSION: v2.20.5
           GORELEASER_SHA256: 3b12cc7a097300fdb48ab71acb594a18050161a59be59fa63f688322bf082fe7
         run: |
           set -euo pipefail
