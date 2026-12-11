@@ -237,7 +237,7 @@ move those into a group of their own, `HashiCorp (held)`, so that the other upda
 when every update in it is automerged.
 
 The rule holds Renovate's pull requests, not what a job downloads at run time. That is why the
-`generate` job of `provider.yml` passes the Terraform version of `mise.toml` to `setup-terraform`, as
+`test` and `generate` jobs of `provider.yml` pass the Terraform version of `mise.toml` to `setup-terraform`, as
 `terraform.yml` does: without `terraform_version` the action installs the latest release on every pull
 request, whoever published it.
 
