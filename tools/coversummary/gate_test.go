@@ -95,6 +95,7 @@ func TestGateRules(t *testing.T) {
 				"| `internal/a/a_resource.go` | 4 | 4 |  |",
 				"| `internal/a/é.go` | 4 | 3 | 3 |",
 				"(2 changed Go files)",
+				"such as one behind a build tag): `internal/a/sp ace.go`. Reviewers check",
 				"Excluded from every rule: `main.go`, `internal/helper/`.",
 				"| Packages: coverage of each package | lowest 66.7% (`internal/a`); 1 of 1 under 75% | none yet: `package_min` is not set | monitored |",
 				"Monitored, not enforced: `package_min` in `.coverage.json` is not set yet. Once it is set to 75, every package must stay at 75% or more.",
@@ -103,7 +104,7 @@ func TestGateRules(t *testing.T) {
 				"**66.7%** of 18 statements across 3 files, outside the exclusions of `.coverage.json`",
 				"| `internal/a/a_resource.go` | 6 | 4 | 66.7% |",
 			},
-			notWant: []string{"sp ace.go", "h.go", "a_test.go", "removed.go", "README"},
+			notWant: []string{"h.go", "a_test.go", "removed.go", "README"},
 		},
 		{
 			name:     "diff under the threshold",
@@ -155,21 +156,24 @@ func TestGateRules(t *testing.T) {
 			want:     []string{"| at least 66.70% (baseline 67.20 minus 0.5) | **FAIL** |", "lower `baseline` in this pull request and say why"},
 		},
 		{
-			name:     "baseline at the target: the floor holds the total at the target",
+			name:     "baseline above the target: the ratchet still applies",
 			edit:     set("total_target", "67"),
 			baseline: "70.00",
 			fails:    true,
 			want: []string{
-				"| at least 69.50% (baseline 70.00 minus 0.5, never under the 67% floor) | **FAIL** |",
+				"| at least 69.50% (baseline 70.00 minus 0.5) | **FAIL** |",
 			},
 			notWant: []string{"points away"},
 		},
 		{
-			name:     "a wide tolerance does not go under the floor",
-			edit:     func(s string) string { return set("ratchet_tolerance", "10")(set("total_target", "67")(s)) },
-			baseline: "70.00",
-			fails:    true,
-			want:     []string{"| at least 67.00% (baseline 70.00 minus 10, never under the 67% floor) | **FAIL** |"},
+			// 66.67% measured against a baseline of 66.80 and a target of
+			// 66.70: clamping the floor to the target would fail a total that
+			// sits inside the tolerance.
+			name:     "baseline just above the target keeps the whole tolerance",
+			edit:     set("total_target", "66.7"),
+			baseline: "66.80",
+			want:     []string{"| at least 66.30% (baseline 66.80 minus 0.5) | pass |"},
+			notWant:  []string{"points away"},
 		},
 		{
 			name:     "under the target with a wide tolerance",

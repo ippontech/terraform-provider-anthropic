@@ -15,9 +15,9 @@
 //     output of `git diff --unified=0 <base>...HEAD` (-diff);
 //   - ratchet: the total stays at or above the baseline minus
 //     ratchet_tolerance;
-//   - floor: once the baseline reaches total_target, the total may never drop
-//     below total_target, and the baseline may not be lowered under it
-//     (-base-baseline gives the base branch's baseline);
+//   - floor: once the baseline reaches total_target, the baseline may not be
+//     lowered under it (-base-baseline gives the base branch's baseline), so
+//     the total stays at total_target minus ratchet_tolerance or more;
 //   - packages: every package outside the exclusions is at package_min % or
 //     more. While package_min is null, the rule is not enforced: the summary
 //     still lists every package with its distance to total_target, least

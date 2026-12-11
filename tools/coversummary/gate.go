@@ -26,7 +26,7 @@ type config struct {
 	// change touches.
 	DiffMin float64 `json:"diff_min"`
 	// TotalTarget is the total the module works towards; once the baseline
-	// reaches it, it is also a floor the total never goes under.
+	// reaches it, the baseline may not be lowered under it again.
 	TotalTarget float64 `json:"total_target"`
 	// RatchetTolerance is how far, in points, the total may fall under the
 	// baseline (coverage moves a little with timing-dependent branches).
@@ -273,10 +273,13 @@ type gateResult struct {
 	total, totalCovered int
 	packages            []packageCoverage // least covered first
 
-	diffChecked                bool
-	diffChanged, diffCovered   int
-	diffFiles                  []changedFile
-	diffIgnored                int // changed Go files out of the rule: tests and exclusions
+	diffChecked              bool
+	diffChanged, diffCovered int
+	diffFiles                []changedFile
+	diffIgnored              int // changed Go files out of the rule: tests and exclusions
+	// diffUnmeasured lists the changed Go files the profile does not hold:
+	// no executable statement, or not built on the platform of the test run.
+	diffUnmeasured             []string
 	floor                      float64
 	floorAtTarget              bool
 	baselineLowered            bool
@@ -314,11 +317,11 @@ func evaluate(in gateInput, files map[string]*fileCoverage, trim string) gateRes
 	}
 	r.packages = packagesOf(files, trim, cfg.excluded)
 
+	// The tolerance applies at the target too: clamping the floor to the
+	// target would leave a baseline just above it less slack than the timing
+	// noise the tolerance stands for, and fail unrelated changes.
 	r.floor = in.baseline - cfg.RatchetTolerance
-	if in.baseline >= cfg.TotalTarget {
-		r.floorAtTarget = true
-		r.floor = math.Max(r.floor, cfg.TotalTarget)
-	}
+	r.floorAtTarget = in.baseline >= cfg.TotalTarget
 	if in.baseBaseline != nil {
 		r.baselineLowered = in.baseline < *in.baseBaseline
 		r.baselineUnderReachedTarget = *in.baseBaseline >= cfg.TotalTarget && in.baseline < cfg.TotalTarget
@@ -342,17 +345,20 @@ func evaluate(in gateInput, files map[string]*fileCoverage, trim string) gateRes
 			continue
 		}
 		cf := changedFile{name: name}
-		if fc := files[trim+name]; fc != nil {
-			for _, b := range fc.counts {
-				if !touches(in.changes[name], b) {
-					continue
-				}
-				cf.changed += b.stmts
-				if b.covered {
-					cf.covered += b.stmts
-				} else {
-					cf.uncovered = append(cf.uncovered, lineRange{b.startLine, b.endLine})
-				}
+		fc := files[trim+name]
+		if fc == nil {
+			r.diffUnmeasured = append(r.diffUnmeasured, name)
+			continue
+		}
+		for _, b := range fc.counts {
+			if !touches(in.changes[name], b) {
+				continue
+			}
+			cf.changed += b.stmts
+			if b.covered {
+				cf.covered += b.stmts
+			} else {
+				cf.uncovered = append(cf.uncovered, lineRange{b.startLine, b.endLine})
 			}
 		}
 		if cf.changed == 0 {
@@ -387,6 +393,16 @@ func verdict(ok bool) string {
 	return "**FAIL**"
 }
 
+// writeUnmeasured names the changed Go files the diff rule could not measure,
+// so that a change to a file the test run never builds does not pass unseen.
+func writeUnmeasured(b *strings.Builder, r gateResult) {
+	if len(r.diffUnmeasured) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "Not measured by the diff rule, because the coverage profile does not hold them (no executable statement, or a file the test run does not build, such as one behind a build tag): `%s`. Reviewers check their tests by hand.\n\n",
+		strings.Join(r.diffUnmeasured, "`, `"))
+}
+
 // writeGate prints the rules, their verdicts and what the author can do.
 func writeGate(w io.Writer, r gateResult) error {
 	cfg := r.in.config
@@ -410,9 +426,6 @@ func writeGate(w io.Writer, r gateResult) error {
 	}
 
 	required := fmt.Sprintf("at least %.2f%% (baseline %.2f minus %g)", r.floor, r.in.baseline, cfg.RatchetTolerance)
-	if r.floorAtTarget {
-		required = fmt.Sprintf("at least %.2f%% (baseline %.2f minus %g, never under the %g%% floor)", r.floor, r.in.baseline, cfg.RatchetTolerance, cfg.TotalTarget)
-	}
 	fmt.Fprintf(&b, "| Ratchet: total outside the exclusions | %.2f%% (%d of %d) | %s | %s |\n",
 		r.totalPercent(), r.totalCovered, r.total, required, verdict(r.totalOK()))
 
@@ -426,8 +439,8 @@ func writeGate(w io.Writer, r gateResult) error {
 	b.WriteString("\n")
 
 	if !r.floorAtTarget {
-		fmt.Fprintf(&b, "The target is %g%%: the baseline is %.2f points away. Once the baseline reaches it, the total may never drop below %g%%.\n\n",
-			cfg.TotalTarget, cfg.TotalTarget-r.in.baseline, cfg.TotalTarget)
+		fmt.Fprintf(&b, "The target is %g%%: the baseline is %.2f points away. Once the baseline reaches it, it may not be lowered under %g again, which keeps the total at %g%% or more (the target minus the tolerance).\n\n",
+			cfg.TotalTarget, cfg.TotalTarget-r.in.baseline, cfg.TotalTarget, cfg.TotalTarget-cfg.RatchetTolerance)
 	}
 	if measured := floor2(r.totalPercent()); r.totalOK() && measured > r.in.baseline {
 		fmt.Fprintf(&b, "This change raises the total to %.2f%% (%d of %d), above the baseline %.2f%%: set `%s` to `%.2f` (the total, truncated) in this pull request to lock the gain in.\n\n",
@@ -463,6 +476,7 @@ func writeGate(w io.Writer, r gateResult) error {
 		b.WriteString("\n")
 	}
 
+	writeUnmeasured(&b, r)
 	writePackages(&b, r)
 
 	excluded := "nothing"
