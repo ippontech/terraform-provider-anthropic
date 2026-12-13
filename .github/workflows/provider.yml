@@ -72,7 +72,7 @@ jobs:
           # module whose go.mod toolchain is a newer Go minor than the Go its
           # binary was built with (v2.15.0: go1.27.0).
           # renovate: datasource=github-releases depName=golangci/golangci-lint
-          version: v2.15.0
+          version: v2.16.0
 
       # .golangci.yml reports only code that differs from origin/main, for
       # every linter. The standard linters (errcheck, govet, ineffassign,
