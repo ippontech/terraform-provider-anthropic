@@ -55,7 +55,7 @@ jobs:
       - name: Install poutine
         env:
           # renovate: datasource=github-releases depName=boostsecurityio/poutine
-          POUTINE_VERSION: v1.1.6
+          POUTINE_VERSION: v1.1.7
           POUTINE_SHA256: abde716599a65608b023a69ed9316e5f083a7bca48612151c2720835883757ea
         run: |
           set -euo pipefail
